@@ -126,7 +126,7 @@ impl gpui_component::table::TableDelegate for LogTableDelegate {
                 .px_1()
                 .w_full()
                 .text_color(cx.theme().muted_foreground)
-                .child(e.detail.clone())
+                .child(truncate_text(&e.detail, 48))
                 .into_any_element(),
             4 => div()
                 .px_1()
@@ -138,7 +138,7 @@ impl gpui_component::table::TableDelegate for LogTableDelegate {
                 .px_1()
                 .w_full()
                 .font_family("Consolas")
-                .child(e.hex.clone())
+                .child(truncate_text(&e.hex, 360))
                 .into_any_element(),
             _ => {
                 let text = copy_text(e);
@@ -179,6 +179,18 @@ fn copy_text(e: &LogEntry) -> String {
         e.len,
         e.hex
     )
+}
+
+/// Collapse overlong cell text with an ellipsis (display only; copy keeps
+/// the full content).
+fn truncate_text(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        let mut v: String = s.chars().take(max_chars).collect();
+        v.push('…');
+        v
+    } else {
+        s.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------

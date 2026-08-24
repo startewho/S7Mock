@@ -76,11 +76,8 @@ impl S7Type {
             }
             S7Type::Byte => format!("0x{:02X}", bytes.first().copied().unwrap_or(0)),
             S7Type::Word => {
-                let v = u16::from_be_bytes([
-                    bytes[0],
-                    bytes.get(1).copied().unwrap_or(0),
-                ]);
-                format!("0x{v:04X}")
+                let v = u16::from_be_bytes([bytes[0], bytes.get(1).copied().unwrap_or(0)]);
+                format!("{v}")
             }
             S7Type::DWord => {
                 let v = u32::from_be_bytes([
@@ -89,7 +86,7 @@ impl S7Type {
                     bytes.get(2).copied().unwrap_or(0),
                     bytes.get(3).copied().unwrap_or(0),
                 ]);
-                format!("0x{v:08X}")
+                format!("{v}")
             }
             S7Type::Int => {
                 let v = i16::from_be_bytes([bytes[0], bytes.get(1).copied().unwrap_or(0)]);
@@ -209,9 +206,7 @@ impl DbModel {
 
     /// Whether an existing definition already occupies `addr`.
     pub fn definition_at(&self, addr: u16) -> Option<(u16, S7Type)> {
-        self.types
-            .get(&addr)
-            .map(|&t| (addr, t))
+        self.types.get(&addr).map(|&t| (addr, t))
     }
 
     /// Set (or replace) the definition at `addr`; returns the new length.

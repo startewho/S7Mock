@@ -8,10 +8,10 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants as _, DropdownButton},
     checkbox::Checkbox,
     input::Input,
-    select::Select,
+    menu::PopupMenuItem,
     table::{Column, Table, TableState},
     h_flex, v_flex,
 };
@@ -31,9 +31,8 @@ impl DbTableDelegate {
             Column::new("addr", "地址").width(px(68.)).fixed_left(),
             Column::new("hex", "HEX").width(px(70.)).resizable(false),
             Column::new("bit", "bit 7..0").width(px(150.)),
-            Column::new("value", "类型 / 值（定义组跨行显示）")
-                .width(px(420.))
-                .movable(false),
+            Column::new("type", "数据类型").width(px(150.)).movable(false),
+            Column::new("value", "当前类型值").width(px(220.)).movable(false),
         ];
         Self { tab, columns }
     }
@@ -123,8 +122,44 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                 .child(format!("{byte:02X}"))
                 .into_any_element(),
             2 => bit_cell(&self.tab, a, byte).into_any_element(),
+            3 => {
+                // 数据类型列：非 String 用下拉直接改类型；String 需单击/双击弹框修改。
+                if let Some((start, _end)) = group {
+                    if start == a {
+                        let t = tab.model.types.get(&start).copied().unwrap_or_default();
+                        let weak = self.tab.clone();
+                        if matches!(t, S7Type::Str(_)) {
+                            div()
+                                .px_1()
+                                .w_full()
+                                .child(
+                                    Button::new(SharedString::from(format!("str-{a}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("{} · 修改", t.label()))
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(t) = weak.upgrade() {
+                                                let _ = t.update(cx, |tab, cx| {
+                                                    tab.request_string_define(start, window, cx);
+                                                });
+                                            }
+                                        }),
+                                )
+                                .into_any_element()
+                        } else {
+                            type_dropdown(&self.tab, start, t).into_any_element()
+                        }
+                    } else {
+                        div().px_1().w_full().child("· · ·").into_any_element()
+                    }
+                } else {
+                    // 未定义：默认 Byte，仍可下拉选择任意固定长度类型。
+                    type_dropdown(&self.tab, a, S7Type::Byte).into_any_element()
+                }
+            }
             _ => {
-                let (text, color) = if let Some((start, _end)) = group {
+                // 当前类型值列：定义组起始行显示解码值（非 HEX）。
+                let text = if let Some((start, _end)) = group {
                     if start == a {
                         let t = tab.model.types.get(&start).copied().unwrap_or_default();
                         let l = match t {
@@ -133,21 +168,25 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                         };
                         let bs = tab.read_bytes(start, l);
                         let mut v = t.decode(&bs);
-                        if v.chars().count() > 26 {
-                            v = v.chars().take(26).collect::<String>();
+                        if v.chars().count() > 20 {
+                            v = v.chars().take(20).collect::<String>();
                             v.push('…');
                         }
-                        (format!("{} {}", t.label(), v), cx.theme().primary)
+                        v
                     } else {
-                        ("· · ·".to_string(), cx.theme().primary)
+                        String::new()
                     }
                 } else {
-                    (String::new(), cx.theme().muted_foreground)
+                    String::new()
                 };
                 div()
                     .px_1()
                     .w_full()
-                    .text_color(color)
+                    .text_color(if text.is_empty() {
+                        cx.theme().transparent
+                    } else {
+                        cx.theme().primary
+                    })
                     .child(text)
                     .into_any_element()
             }
@@ -180,6 +219,38 @@ fn bit_cell(tab_weak: &WeakEntity<DbTab>, a: u16, byte: u8) -> impl IntoElement 
                     }
                 })
         }))
+}
+
+/// Fixed-length type dropdown for a table row (String excluded).
+fn type_dropdown(tab_weak: &WeakEntity<DbTab>, addr: u16, current: S7Type) -> impl IntoElement {
+    let weak = tab_weak.clone();
+    DropdownButton::new(SharedString::from(format!("dd-{addr}")))
+        .button(
+            Button::new(SharedString::from(format!("ddb-{addr}")))
+                .ghost()
+                .xsmall()
+                .label(current.label()),
+        )
+        .dropdown_menu(move |menu, _window, _cx| {
+            let mut menu = menu;
+            for label in ["Bit", "Byte", "Word", "DWord", "Int", "DInt", "Real"] {
+                let weak = weak.clone();
+                let ty = crate::app::type_from_label(label, 0).unwrap();
+                let checked = current == ty;
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(checked)
+                        .on_click(move |_, window, cx| {
+                            if let Some(tab) = weak.upgrade() {
+                                let _ = tab.update(cx, |tab, cx| {
+                                    tab.set_type_inline(addr, ty, window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            menu
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -257,11 +328,17 @@ fn top_bar(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("数据类型"))
                 .child(
                     div()
-                        .w(px(140.))
-                        .child(Select::new(&tab.type_select).placeholder("选择类型")),
+                        .text_sm()
+                        .text_color(cx.theme().primary)
+                        .child(format!("数据类型: {}", cur_type.label())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("（在列表中选中行可直接下拉修改；String 需弹框设定长度）"),
                 )
                 .when(is_string, |this| {
                     this.child(

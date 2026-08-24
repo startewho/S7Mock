@@ -221,3 +221,71 @@ src/
 ### 9.4 验证
 - `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
 - GUI 冒烟：运行 7 秒无崩溃/无报错（含自定义标题栏渲染路径）。
+
+---
+
+## 10. V5 执行记录（DB 类型列/值列 + 弹框改类型与模式切换 + 组编辑 Bug + 日志折叠）
+
+> 需求：① 列表展示类型且可下拉改类型（String 仍需弹框）；② 增加“当前类型值”列；
+> ③ 编辑弹框可同时改类型，BIT/HEX 分段切换（Byte 默认 BIT，其余默认 HEX），显示类型解码值而非 16 进制；
+> ④ 修复选中 Word 第二个字节编辑错位（应编辑"当前字节+前一字节"组成的 Word）；
+> ⑤ 日志详情过长折叠显示，复制用按钮。
+
+### 10.1 需求 ① + ②：DB 表格新增「数据类型」「当前类型值」列（`entity/db_editor_view.rs`）
+- 列结构：`地址(固定左) | HEX | bit 7..0 | 数据类型 | 当前类型值`；
+- 「数据类型」列：定义组起始行显示类型标签；**选中行内嵌 `Select` 可下拉直接改类型**（同一实体驱动
+  `apply_pending_type`，固定长度类型即时生效）；组内其它行显示延续符；未定义行显示 `Byte`；
+- 「当前类型值」列：组起始行显示按类型的解码值（Int/DInt 十进制、Real 浮点、Word/DWord 字、String 文本，
+  超 20 字符截断）；组内其余行留空；
+- 顶栏移除冗余 Select（避免同一 `SelectState` 实体被渲染两次），改为纯文本“数据类型: X”提示 + 按钮区；
+- String 不定长：行内下拉选到 `String` 时**改为打开「定义/修改类型…」弹框**设定长度
+  （`string_dialog_pending` 防重复打开，`cx.on_next_frame` 推迟到渲染外执行）。
+
+### 10.2 需求 ③：编辑弹框（`dialogs/value_edit.rs`）
+- 弹框内可**同时修改数据类型**（类型下拉 + String 长度输入；切换后输入区/长度联动重渲染）；
+- **BIT ⇄ HEX 分段切换**：`TabBar::new(...).segmented()`（BIT/HEX 两个 Tab）；
+- 默认模式：**Byte/Bit → BIT，其余 → HEX**；
+- 「当前值」按当前类型的解码显示（非 16 进制）；BIT 模式下仍显示解码文本；
+- 确定 → `collect()` 返回 `(类型, 字节)` → `DbTab::apply_edit`：写类型定义 + 写值 + 定位选中。
+
+### 10.3 需求 ④：组编辑错位 Bug 修复（`entity/db_tab.rs`）
+- 新增 `DbTab::group_start(addr)`（`model.group_at` → 定义组起始）；`open_edit_dialog` / `apply_pending_type` /
+  `apply_edit` 全部改为**在组起始地址上读写整个组**；
+- 复现路径：Word 定义于 @10（占 10,11）→ 点击第 11 行编辑，现读取/写入 `[10,11)` 而非 `[11,12)`；
+  双击行、行内下拉改类型同理作用到整组。
+
+### 10.4 需求 ⑤：日志折叠 + 复制按钮（`entity/log_panel.rs`）
+- `truncate_text`：摘要列 >48 字符、HEX 列 >360 字符（约 120 字节）时截断并加 “…”；
+- 「复制」按钮保持不变（按钮标识），**复制内容始终为完整原文**（含完整 HEX）。
+
+### 10.5 验证
+- `cargo build`：0 警告；`cargo test`：4/4 通过；`cargo test -p snap7-server`：18/18；
+- GUI 冒烟：运行 7 秒无崩溃/无报错。
+
+---
+
+## 11. V6 执行记录（类型化数值编辑 + String 长度修复 + 行内类型下拉）
+
+### 11.1 编辑弹框：按当前类型直接输入数值（`dialogs/value_edit.rs`）
+- 模式改为三段式分段切换：**数值 | BIT | HEX**（`TabBar::new(id).segmented()`），默认「数值」；
+- 数值模式按类型解析并组包（`parse_typed`，大端序）：
+  - Byte/Word/DWord：十进制或 `0x` 十六进制（按位宽截断）；
+  - Int/DInt：带符号十进制（或 hex）；
+  - Real：浮点（f32）；
+  - Bit：一行 8 个位勾选；String：文本输入（含长度头）；
+- 输入框预填当前类型的解码值（Word 等默认转十进制），写回按当前选定类型编码。
+
+### 11.2 Bug：String 修改长度不生效
+- 根因：`model.string_len` 与定义里的 `Str(n)` 脱节，`open_edit_dialog` 误用旧 `string_len`；
+- 修复：`apply_definition` / `apply_edit` 遇 `Str(n)` 同步 `model.string_len = n`；`open_edit_dialog` 的 `str_len`
+  改从定义 `Str(n)` 读取；`sync_widgets` 顶栏长度输入显示实际值。
+
+### 11.3 列表数据类型列：非 String 下拉、String 弹框（`entity/db_editor_view.rs`、`db_tab.rs`）
+- 定义组起始行（非 String）与未定义行：「数据类型」格渲染 `DropdownButton`（Bit/Byte/Word/DWord/Int/DInt/Real
+  选项，当前类型打勾），选择即 `set_type_inline`（按组起始应用）；
+- String 行：「String[n] · 修改」按钮 → 打开「定义/修改类型…」弹框；表格**双击 String 行**同样进入该弹框
+  （`DoubleClickedRow` 按行类型分发）；非 String 双击 → 值编辑弹框。
+
+### 11.4 验证
+- `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
+- GUI 冒烟：运行 7 秒无崩溃/无报错。

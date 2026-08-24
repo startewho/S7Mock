@@ -35,6 +35,10 @@ pub struct DbTab {
     /// The virtualized value table.
     pub table_state: Entity<TableState<DbTableDelegate>>,
 
+    /// Guards against re-opening the String length dialog on every render
+    /// while the inline type select still shows "String".
+    pub string_dialog_pending: bool,
+
     /// (db, addr, len) last synced into widgets.
     pub synced: (u16, u16, usize),
     _subscriptions: Vec<Subscription>,
@@ -76,6 +80,7 @@ impl DbTab {
             type_select,
             str_len_input,
             table_state,
+            string_dialog_pending: false,
             synced: (u16::MAX, u16::MAX, usize::MAX),
             _subscriptions: Vec::new(),
         };
@@ -116,7 +121,13 @@ impl DbTab {
                     tab.on_table_select(*row, window, cx);
                 }
                 TableEvent::DoubleClickedRow(row) => {
-                    tab.open_edit_dialog(*row as u16, window, cx);
+                    let a = *row as u16;
+                    if matches!(tab.model.type_at(a), Some(S7Type::Str(_))) {
+                        // String 需要弹框修改（长度）。
+                        tab.request_string_define(a, window, cx);
+                    } else {
+                        tab.open_edit_dialog(a, window, cx);
+                    }
                 }
                 _ => {}
             },
@@ -151,6 +162,13 @@ impl DbTab {
     pub fn write_bytes(&self, addr: u16, data: &[u8]) {
         self.store
             .write_bytes(self.db_number, addr as u32, data);
+    }
+
+    /// Resolve the definition group start for an address: editing/type
+    /// changes always apply to the whole group (fixes Word's second byte
+    /// bug — the edited range must be `[start, start+len)`).
+    pub fn group_start(&self, addr: u16) -> u16 {
+        self.model.group_at(addr).map(|(s, _)| s).unwrap_or(addr)
     }
 
     // ------------------------------------------------------------------
@@ -197,15 +215,43 @@ impl DbTab {
     }
 
     /// Apply a definition from the type dropdown to the selected address.
+    ///
+    /// Fixed-length types are applied directly (at the definition group
+    /// start); String needs its length, so it opens the define dialog
+    /// (deferred to the next frame to avoid opening during render).
     pub fn apply_pending_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let label: Option<String> = self
             .type_select
             .read_with(cx, |s, _| s.selected_value().cloned());
         let Some(label) = label else { return };
+
+        if label == "String" {
+            if !self.string_dialog_pending {
+                self.string_dialog_pending = true;
+                let addr = self.model.selected;
+                let t = self.model.type_at(addr).unwrap_or_default();
+                let dl = crate::app::select_label(t);
+                let sl = self.model.string_len;
+                cx.on_next_frame(window, move |_tab, window, cx| {
+                    open_type_define_dialog(
+                        window,
+                        cx,
+                        cx.entity().downgrade(),
+                        addr,
+                        dl,
+                        sl,
+                    );
+                });
+            }
+            return;
+        }
+        self.string_dialog_pending = false;
+
         let Some(t) = crate::app::type_from_label(&label, self.model.string_len) else {
             return;
         };
-        let addr = self.model.selected;
+        // Apply at the group start so the whole definition keeps its range.
+        let addr = self.group_start(self.model.selected);
         let cur = self.model.type_at(addr).unwrap_or_default();
         if cur != t {
             self.model.set_type(addr, t);
@@ -222,9 +268,37 @@ impl DbTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let S7Type::Str(n) = t {
+            self.model.string_len = n;
+        }
         self.model.set_type(addr, t);
         self.select_address(addr, window, cx);
         cx.notify();
+    }
+
+    /// Inline type change from the table's type dropdown (fixed-length types
+    /// only; String goes through the define dialog).
+    pub fn set_type_inline(
+        &mut self,
+        addr: u16,
+        t: S7Type,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let addr = self.group_start(addr);
+        if let S7Type::Str(n) = t {
+            self.model.string_len = n;
+        }
+        self.model.set_type(addr, t);
+        self.sync_widgets(window, cx);
+        cx.notify();
+    }
+
+    /// Open the define dialog for a String definition at `addr`
+    /// (click / double-click on the 数据类型 cell).
+    pub fn request_string_define(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_address(addr, window, cx);
+        self.open_define_dialog(window, cx);
     }
 
     pub fn clear_type(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,10 +335,12 @@ impl DbTab {
         open_type_define_dialog(window, cx, weak, addr, label, str_len);
     }
 
-    /// Open the value-edit dialog for the given address: auto-reads the bytes
-    /// according to the covering type, supports Bit/HEX mode switching and
+    /// Open the value-edit dialog for the given address: resolves the
+    /// covering definition group start, auto-reads the bytes according to
+    /// the type, supports Bit/HEX mode switching and type changes, and
     /// writes back on confirm.
     pub fn open_edit_dialog(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let addr = self.group_start(addr);
         let weak = cx.entity().downgrade();
         let ty = self.model.type_at(addr).unwrap_or_default();
         let len = match ty {
@@ -273,14 +349,33 @@ impl DbTab {
         };
         let bytes = self.read_bytes(addr, len);
         let decoded = ty.decode(&bytes);
-        let str_len = if matches!(ty, S7Type::Str(_)) {
-            self.model.string_len
-        } else {
-            10
+        // String length comes from the stored definition (keeps user's choice).
+        let str_len = match ty {
+            S7Type::Str(n) => n,
+            _ => self.model.string_len,
         };
         open_value_edit_dialog(
             window, cx, weak, addr, ty, bytes, decoded, str_len, self.db_number,
         );
+    }
+
+    /// Apply an edit coming from the value-edit dialog: writes the type
+    /// definition AND the value bytes at `addr`.
+    pub fn apply_edit(
+        &mut self,
+        addr: u16,
+        ty: S7Type,
+        bytes: &[u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let S7Type::Str(n) = ty {
+            self.model.string_len = n;
+        }
+        self.model.set_type(addr, ty);
+        self.write_bytes(addr, bytes);
+        self.select_address(addr, window, cx);
+        cx.notify();
     }
 
     /// Push model state into the widget components.
