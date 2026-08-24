@@ -1,11 +1,8 @@
-use crate::app::App;
-use gpui::{px, size, App as GApp, Bounds, WindowBounds, WindowOptions, prelude::*};
+use gpui::{
+    px, size, App as GApp, Application, Bounds, WindowBounds, WindowOptions, prelude::*,
+};
 use gpui_component::Root;
-
-mod app;
-mod model;
-mod server_rt;
-mod views;
+use s7mock::app::App;
 
 fn main() {
     Application::new()

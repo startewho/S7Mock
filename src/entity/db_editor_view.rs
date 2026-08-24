@@ -1,63 +1,48 @@
-//! DB editor: 4 fixed tabs (DB1..DB4, 2000 bytes each), address selection
-//! with auto type/length, Bit / HEX value editing, definitions table and a
+//! Render helpers for the [`crate::entity::db_tab::DbTab`] entity: address
+//! bar, type bar, value editor (BIT / HEX) and the definitions table plus
 //! nearby-addresses grid.
 
-use gpui::{App, Context, InteractiveElement, ParentElement, Styled, Window, div, px, prelude::*};
+use gpui::{Context, InteractiveElement, ParentElement, SharedString, Styled, Window, div, px, prelude::*};
 use gpui_component::{
+    Sizable as _,
     ActiveTheme,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::Input,
     select::Select,
-    tab::{Tab, TabBar},
     h_flex, v_flex,
 };
 
-use crate::app::{App as S7App, hex_str};
-use crate::model::{EditMode, S7Type, DB_COUNT, DB_SIZE};
+use crate::entity::db_tab::DbTab;
+use crate::model::{EditMode, S7Type, DB_SIZE};
+use crate::app::hex_str;
 
-pub fn render(app: &mut S7App, window: &mut Window, cx: &mut Context<S7App>) -> impl IntoElement {
-    let db_idx = app.active_db;
-    let db_num = app.db_number(db_idx);
-    let addr = app.dbs[db_idx].selected;
-    let cur_type = app.dbs[db_idx].type_at(addr).unwrap_or_default();
+pub fn render(tab: &mut DbTab, window: &mut Window, cx: &mut Context<DbTab>) -> impl IntoElement {
+    let addr = tab.addr();
+    let cur_type = tab.selected_type();
     let mode = if cur_type == S7Type::Bit {
-        app.dbs[db_idx].mode
+        tab.model.mode
     } else {
         EditMode::Hex
     };
-    let len = match cur_type {
-        S7Type::Str(_) => app.dbs[db_idx].string_len + 2,
-        _ => cur_type.byte_len(),
-    };
-    let bytes = app.read_bytes(db_idx, addr, len);
+    let len = tab.selected_len();
+    let bytes = tab.read_bytes(addr, len);
 
     v_flex()
         .flex_1()
         .min_h_0()
         .child(
-            TabBar::new("db-tabs").children((0..DB_COUNT).map(|i| {
-                Tab::new()
-                    .label(format!("DB{}", i + 1))
-                    .selected(i == db_idx)
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.set_active_db(i, window, cx);
-                    }))
-            })),
-        )
-        .child(
             div()
-                .id("db-editor-scroll")
+                .id("db-tab-scroll")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p_3()
-                .v_flex()
+                .p_3().flex().flex_col()
                 .gap_3()
-                .child(address_bar(app, cx, db_num, addr, cur_type, len))
-                .child(type_bar(app, cx, db_num, addr, cur_type))
-                .child(editor(app, window, cx, db_idx, addr, cur_type, mode, len, &bytes))
-                .child(definitions(app, window, cx, db_idx, db_num, addr)),
+                .child(address_bar(tab, cx, cur_type, len))
+                .child(type_bar(tab, cx, cur_type))
+                .child(editor(tab, cx, cur_type, mode, &bytes))
+                .child(definitions(tab, window, cx, addr)),
         )
 }
 
@@ -66,36 +51,36 @@ pub fn render(app: &mut S7App, window: &mut Window, cx: &mut Context<S7App>) -> 
 // ---------------------------------------------------------------------------
 
 fn address_bar(
-    app: &S7App,
-    cx: &mut Context<S7App>,
-    db_num: u16,
-    addr: u16,
+    tab: &DbTab,
+    cx: &mut Context<DbTab>,
     cur_type: S7Type,
     len: usize,
 ) -> impl IntoElement {
+    let addr = tab.addr();
+    let db = tab.db_number;
     h_flex()
         .gap_2()
         .items_center()
         .child(div().text_sm().text_color(cx.theme().muted_foreground).child("地址"))
-        .child(div().w(px(110.)).child(Input::new(&app.addr_input).small()))
+        .child(div().w(px(110.)).child(Input::new(&tab.addr_input).small()))
         .child(
             Button::new("nudge-m10").ghost().xsmall().label("-10").on_click(
-                cx.listener(|app, _, window, cx| app.nudge_addr(-10, window, cx)),
+                cx.listener(|tab, _, window, cx| tab.nudge_addr(-10, window, cx)),
             ),
         )
         .child(
             Button::new("nudge-m1").ghost().xsmall().label("-1").on_click(
-                cx.listener(|app, _, window, cx| app.nudge_addr(-1, window, cx)),
+                cx.listener(|tab, _, window, cx| tab.nudge_addr(-1, window, cx)),
             ),
         )
         .child(
             Button::new("nudge-p1").ghost().xsmall().label("+1").on_click(
-                cx.listener(|app, _, window, cx| app.nudge_addr(1, window, cx)),
+                cx.listener(|tab, _, window, cx| tab.nudge_addr(1, window, cx)),
             ),
         )
         .child(
             Button::new("nudge-p10").ghost().xsmall().label("+10").on_click(
-                cx.listener(|app, _, window, cx| app.nudge_addr(10, window, cx)),
+                cx.listener(|tab, _, window, cx| tab.nudge_addr(10, window, cx)),
             ),
         )
         .child(div().flex_1())
@@ -103,7 +88,7 @@ fn address_bar(
             div()
                 .text_sm()
                 .text_color(cx.theme().primary)
-                .child(cur_type.format_addr(db_num as usize, addr as usize)),
+                .child(cur_type.format_addr(db as usize, addr as usize)),
         )
         .child(
             div()
@@ -113,7 +98,7 @@ fn address_bar(
                     "类型 {} · 占用长度 {} 字节 · DB{} @{} ~ @{}",
                     cur_type.label(),
                     len,
-                    db_num,
+                    db,
                     addr,
                     addr.saturating_add(len as u16).saturating_sub(1)
                 )),
@@ -124,14 +109,9 @@ fn address_bar(
 // type bar
 // ---------------------------------------------------------------------------
 
-fn type_bar(
-    app: &S7App,
-    cx: &mut Context<S7App>,
-    _db_num: u16,
-    addr: u16,
-    cur_type: S7Type,
-) -> impl IntoElement {
+fn type_bar(tab: &DbTab, cx: &mut Context<DbTab>, cur_type: S7Type) -> impl IntoElement {
     let is_string = matches!(cur_type, S7Type::Str(_));
+    let addr = tab.addr();
     h_flex()
         .gap_2()
         .items_center()
@@ -139,7 +119,7 @@ fn type_bar(
         .child(
             div()
                 .w(px(150.))
-                .child(Select::new(&app.type_select).placeholder("选择类型")),
+                .child(Select::new(&tab.type_select).placeholder("选择类型")),
         )
         .when(is_string, |this| {
             this.child(
@@ -148,7 +128,7 @@ fn type_bar(
                     .text_color(cx.theme().muted_foreground)
                     .child("String 长度"),
             )
-            .child(div().w(px(80.)).child(Input::new(&app.str_len_input).small()))
+            .child(div().w(px(80.)).child(Input::new(&tab.str_len_input).small()))
         })
         .child(
             div()
@@ -156,7 +136,7 @@ fn type_bar(
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
                     "当前: {}",
-                    if app.dbs[app.active_db].definition_at(addr).is_some() {
+                    if tab.model.definition_at(addr).is_some() {
                         cur_type.label()
                     } else {
                         "未定义 (Byte)".to_string()
@@ -165,12 +145,21 @@ fn type_bar(
         )
         .child(div().flex_1())
         .child(
+            Button::new("btn-open-define")
+                .primary()
+                .small()
+                .label("编辑类型…")
+                .on_click(cx.listener(|tab, _, window, cx| {
+                    tab.open_define_dialog(window, cx);
+                })),
+        )
+        .child(
             Button::new("btn-mode")
                 .ghost()
                 .small()
-                .label(format!("编辑模式: {}", mode_label(app)))
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.toggle_mode(window, cx);
+                .label(format!("编辑模式: {}", mode_label(tab)))
+                .on_click(cx.listener(|tab, _, window, cx| {
+                    tab.toggle_mode(window, cx);
                 })),
         )
         .child(
@@ -178,18 +167,16 @@ fn type_bar(
                 .ghost()
                 .small()
                 .label("清除类型")
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    app.clear_type(addr, window, cx);
+                .on_click(cx.listener(move |tab, _, window, cx| {
+                    tab.clear_type(addr, window, cx);
                 })),
         )
 }
 
-fn mode_label(app: &S7App) -> String {
-    let db = &app.dbs[app.active_db];
-    let addr = db.selected;
-    let t = db.type_at(addr).unwrap_or_default();
+fn mode_label(tab: &DbTab) -> String {
+    let t = tab.selected_type();
     if t == S7Type::Bit {
-        db.mode.label().to_string()
+        tab.model.mode.label().to_string()
     } else {
         EditMode::Hex.label().to_string()
     }
@@ -200,14 +187,10 @@ fn mode_label(app: &S7App) -> String {
 // ---------------------------------------------------------------------------
 
 fn editor(
-    app: &mut S7App,
-    _window: &mut Window,
-    cx: &mut Context<S7App>,
-    db_idx: usize,
-    addr: u16,
+    tab: &DbTab,
+    cx: &mut Context<DbTab>,
     cur_type: S7Type,
     mode: EditMode,
-    _len: usize,
     bytes: &[u8],
 ) -> impl IntoElement {
     let byte = bytes.first().copied().unwrap_or(0);
@@ -250,11 +233,11 @@ fn editor(
                         .gap_1()
                         .items_center()
                         .child(
-                            Checkbox::new(format!("bit-{bit}")).checked(checked).on_click(
-                                cx.listener(move |app, _checked, window, cx| {
-                                    app.toggle_bit(bit, window, cx);
-                                }),
-                            ),
+                            Checkbox::new(SharedString::from(format!("bit-{bit}")))
+                                .checked(checked)
+                                .on_click(cx.listener(move |tab, _checked, window, cx| {
+                                    tab.toggle_bit(bit, window, cx);
+                                })),
                         )
                         .child(
                             div()
@@ -268,7 +251,7 @@ fn editor(
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().child("HEX"))
-                .child(div().w(px(460.)).child(Input::new(&app.hex_input).small()))
+                .child(div().w(px(460.)).child(Input::new(&tab.hex_input).small()))
                 .child(
                     div()
                         .text_xs()
@@ -283,7 +266,11 @@ fn editor(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("写入 DB{} @{}（字节地址）", db_idx + 1, addr)),
+                .child(format!(
+                    "写入 DB{} @{}（字节地址）",
+                    tab.db_number,
+                    tab.addr()
+                )),
         )
 }
 
@@ -292,14 +279,13 @@ fn editor(
 // ---------------------------------------------------------------------------
 
 fn definitions(
-    app: &mut S7App,
-    window: &mut Window,
-    cx: &mut Context<S7App>,
-    db_idx: usize,
-    db_num: u16,
+    tab: &mut DbTab,
+    _window: &mut Window,
+    cx: &mut Context<DbTab>,
     selected: u16,
 ) -> impl IntoElement {
-    let defs: Vec<(u16, S7Type)> = app.dbs[db_idx]
+    let defs: Vec<(u16, S7Type)> = tab
+        .model
         .types
         .iter()
         .map(|(&a, &t)| (a, t))
@@ -320,31 +306,37 @@ fn definitions(
             this.child(
                 div()
                     .w_full()
-                    .overflow_x_scroll()
                     .id("def-table")
+                    .overflow_x_scroll()
                     .child(
                         v_flex()
                             .gap_1()
                             .children(defs.iter().map(|&(a, t)| {
                                 let len = t.byte_len();
-                                let bytes = app.read_bytes(db_idx, a, len);
+                                let bytes = tab.read_bytes(a, len);
+                                let db = tab.db_number;
                                 h_flex()
-                                    .id(format!("def-{}-{}-{}", db_idx, a, t.label()))
+                                    .id(SharedString::from(format!(
+                                        "def-{}-{}-{}",
+                                        db,
+                                        a,
+                                        t.label()
+                                    )))
                                     .gap_2()
                                     .items_center()
                                     .px_1()
                                     .py_0p5()
                                     .rounded_sm()
-                                    .hover(|this| this.bg(cx.theme().surface))
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.select_addr(a, window, cx);
+                                    .hover(|this| this.bg(cx.theme().secondary))
+                                    .on_click(cx.listener(move |tab, _, window, cx| {
+                                        tab.select_addr(a, window, cx);
                                     }))
                                     .child(
                                         div()
                                             .w(px(150.))
                                             .text_xs()
                                             .text_color(cx.theme().primary)
-                                            .child(t.format_addr(db_num as usize, a as usize)),
+                                            .child(t.format_addr(db as usize, a as usize)),
                                     )
                                     .child(div().w(px(90.)).text_xs().child(t.label()))
                                     .child(
@@ -363,12 +355,12 @@ fn definitions(
                                             .child(t.decode(&bytes)),
                                     )
                                     .child(
-                                        Button::new(format!("del-{}", a))
+                                        Button::new(SharedString::from(format!("del-{}", a)))
                                             .ghost()
                                             .xsmall()
                                             .label("删除")
-                                            .on_click(cx.listener(move |app, _, window, cx| {
-                                                app.clear_type(a, window, cx);
+                                            .on_click(cx.listener(move |tab, _, window, cx| {
+                                                tab.clear_type(a, window, cx);
                                             })),
                                     )
                             })),
@@ -384,15 +376,15 @@ fn definitions(
         .child(
             div()
                 .w_full()
-                .overflow_x_scroll()
                 .id("nearby-table")
+                .overflow_x_scroll()
                 .child(
                     h_flex()
                         .flex_wrap()
                         .gap_1()
                         .children(nearby.iter().map(|&a| {
-                            let t = app.dbs[db_idx].type_at(a).unwrap_or_default();
-                            let b = app.read_bytes(db_idx, a, 1).first().copied().unwrap_or(0);
+                            let t = tab.model.type_at(a).unwrap_or_default();
+                            let b = tab.read_bytes(a, 1).first().copied().unwrap_or(0);
                             let is_sel = a == selected;
                             let type_label = if matches!(t, S7Type::Str(_)) {
                                 "Str".to_string()
@@ -400,7 +392,7 @@ fn definitions(
                                 t.label()
                             };
                             div()
-                                .id(format!("near-{}-{}", db_idx, a))
+                                .id(SharedString::from(format!("near-{}-{}", tab.db_number, a)))
                                 .min_w(px(86.))
                                 .px_1()
                                 .py_0p5()
@@ -416,23 +408,19 @@ fn definitions(
                                 } else {
                                     cx.theme().transparent
                                 })
-                                .hover(|this| this.bg(cx.theme().surface))
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    app.select_addr(a, window, cx);
+                                .hover(|this| this.bg(cx.theme().secondary))
+                                .on_click(cx.listener(move |tab, _, window, cx| {
+                                    tab.select_addr(a, window, cx);
                                 }))
-                                .v_flex()
-                                .gap_0p5()
+                                .flex().flex_col()
+                                .flex().flex_col()
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(format!("@{}", a)),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .child(format!("{} {:02X}", type_label, b)),
-                                )
+                                .child(div().text_xs().child(format!("{} {:02X}", type_label, b)))
                         })),
                 ),
         )

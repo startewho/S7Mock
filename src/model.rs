@@ -269,15 +269,11 @@ impl LogModel {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// Current local time as `HH:MM:SS.mmm`.
 pub fn now_ms() -> String {
-    use chrono::Local;
+    use chrono::{Local, Timelike};
     let now = Local::now();
     format!(
         "{:02}:{:02}:{:02}.{:03}",
@@ -304,14 +300,4 @@ pub fn frame_log_to_entry(fl: snap7_server::FrameLog) -> LogEntry {
         detail: fl.detail,
         hex,
     }
-}
-
-/// Chunk a hex dump string so each rendered line holds `width` bytes.
-pub fn hex_wrap(hex: &str, width: usize) -> String {
-    let bytes: Vec<&str> = hex.split(' ').filter(|s| !s.is_empty()).collect();
-    let mut lines: Vec<String> = Vec::new();
-    for chunk in bytes.chunks(width) {
-        lines.push(chunk.join(" "));
-    }
-    lines.join("\n")
 }

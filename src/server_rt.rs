@@ -70,7 +70,7 @@ impl ServerRuntime {
             };
             let result = rt.block_on(async move {
                 let addr: std::net::SocketAddr = format!("127.0.0.1:{port}")
-                    .parse()
+                    .parse::<std::net::SocketAddr>()
                     .map_err(|e| e.to_string())?;
                 let cfg = ServerConfig {
                     bind_addr: addr,
@@ -82,7 +82,7 @@ impl ServerRuntime {
                 }));
                 let mut stop_rx = stop_rx;
                 tokio::select! {
-                    _ = &mut stop_rx => Ok(()),
+                    _ = &mut stop_rx => Ok::<(), String>(()),
                     r = server.serve_with_logger(store, sink) => {
                         r.map_err(|e| e.to_string())
                     }
@@ -115,10 +115,6 @@ impl ServerRuntime {
     /// Drain all pending frame logs (call periodically from the UI thread).
     pub fn drain_logs(&mut self) -> Vec<FrameLog> {
         self.log_rx.try_iter().collect()
-    }
-
-    pub fn cpu_type(&self) -> CpuType {
-        self.store.cpu_type()
     }
 
     pub fn set_cpu_type(&self, cpu: CpuType) {

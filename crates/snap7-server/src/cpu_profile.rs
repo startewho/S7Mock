@@ -62,6 +62,11 @@ impl CpuType {
             CpuType::S7400 => 480,
         }
     }
+
+    /// Resolve a CPU type by its display label.
+    pub fn from_label(label: &str) -> Option<CpuType> {
+        cpu_type_from_label(label)
+    }
 }
 
 impl Default for CpuType {

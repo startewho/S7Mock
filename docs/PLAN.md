@@ -74,3 +74,44 @@ bytes = "1"
 - **构建时间长**：gpui 依赖树庞大 → 首构建放后台，期间并行编写代码。
 - **API 版本漂移**：以 crates.io 0.2.2/0.5.1 源码为准核对签名（已核对 init/Root/Button/Tab/Select/Input/Scrollable）。
 - **S7 位访问语义**：原库读取按字节处理；vendored 版在 ReadVar/WriteVar 对 `TransportSize::Bit` 做位址换算（addr*8+bit），保证 TIA/Step7 位访问可用。
+
+---
+
+## 6. V2 模块化重构计划（弹框 + Entity 架构）
+
+> 目标：把 V1 的单体 `App` 视图拆成 **entity 化、事件驱动、带弹框** 的模块化结构。
+
+### 6.1 目标结构
+```
+src/
+├─ app.rs                    # 根 App entity：装配与路由（runtime + 子实体 + 轮询任务 + 事件订阅）
+├─ entity/
+│  ├─ mod.rs
+│  ├─ toolbar.rs             # Toolbar entity：CPU Select/端口 Input/启停/状态；EventEmitter<ToolbarEvent>
+│  ├─ db_tab.rs              # DbTab entity（每个 DB 一个）：DbModel + 自有控件 + store clone
+│  ├─ db_editor_view.rs      # DbTab 的渲染拆分（地址栏/类型栏/编辑器/定义表/邻近网格）
+│  └─ log_panel.rs           # LogPanel entity：LogModel + 清空按钮
+├─ dialogs/
+│  ├─ mod.rs
+│  ├─ type_define.rs         # 「地址-类型定义」弹框（地址/类型/String 长度，确定后写入 DbTab）
+│  ├─ confirm.rs             # 通用确认弹框（如停止服务）
+│  └─ about.rs               # 关于弹框
+├─ model.rs / server_rt.rs   # 保持不变（测试依赖）
+```
+（`src/views/` 删除，融入各 entity。）
+
+### 6.2 关键机制
+- 每个区域 = 独立 `Entity<T>` + `impl Render`；`Toolbar` 通过 `EventEmitter<ToolbarEvent>` 向 App 发事件
+  （Start/Stop/CpuChanged/PortChanged/ClearLogs），App `submit` 订阅并执行副作用。
+- 数据访问：`DbTab` 持有 `DataStore` clone（Arc 共享），编辑直接落库，客户端即时可见。
+- 弹框：`window.open_dialog`（gpui-component `Dialog`，Root 渲染 dialog/sheet/notification 层）：
+  1. 「地址-类型定义」：确定回写目标 DbTab（WeakEntity 捕获）；
+  2. 停止服务确认：`dialog.confirm()` + `on_ok` 发 StopRequested；
+  3. 关于：静态信息弹框。
+- 轮询任务：App 每 250ms drain 服务端日志 → LogPanel entity、状态 → Toolbar entity。
+- 每个 DbTab 自带控件实体：切换 Tab 不丢各自地址/类型状态，去掉 V1 的 `synced` 同步 hack。
+
+### 6.3 验收
+- `cargo build` 无警告；`cargo test` 全绿（含集成测试）；
+- GUI 冒烟：启动/停止服务（含确认弹框）、打开类型定义弹框并应用、关于弹框可关闭；
+- 结构：`src/entity/`、`src/dialogs/` 职责清晰，无跨层 `&mut App` 巨兽。
