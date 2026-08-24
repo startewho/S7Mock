@@ -3,13 +3,14 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Styled, WeakEntity, Window, div, px, prelude::*};
+use gpui::{Context, Styled, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::{
     ActiveTheme, IndexPath, Sizable as _, WindowExt as _,
     dialog::DialogButtonProps,
+    h_flex,
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectState},
-    h_flex, v_flex,
+    v_flex,
 };
 
 use crate::app::type_from_label;
@@ -25,7 +26,8 @@ pub fn open_type_define_dialog(
 ) {
     let muted = cx.theme().muted_foreground;
 
-    let addr_input = Rc::new(cx.new(|cx| InputState::new(window, cx).default_value(addr.to_string())));
+    let addr_input =
+        Rc::new(cx.new(|cx| InputState::new(window, cx).default_value(addr.to_string())));
 
     let type_items: Vec<String> = TYPE_ITEMS.iter().map(|s| s.to_string()).collect();
     let type_select = Rc::new(cx.new(|cx| {
@@ -81,9 +83,9 @@ pub fn open_type_define_dialog(
                                     .child("数据类型"),
                             )
                             .child(
-                                div()
-                                    .w(px(170.))
-                                    .child(Select::new(&type_select).placeholder("选择类型")),
+                                div().w(px(170.)).child(
+                                    Select::new(&type_select).small().placeholder("选择类型"),
+                                ),
                             ),
                     )
                     .child(
@@ -107,7 +109,11 @@ pub fn open_type_define_dialog(
                     ),
             )
             .confirm()
-            .button_props(DialogButtonProps::default().ok_text("确定").cancel_text("取消"))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("确定")
+                    .cancel_text("取消"),
+            )
             .on_ok(move |_, window, cx| {
                 let addr_text = addr_input.read(cx).value().to_string();
                 let a = addr_text

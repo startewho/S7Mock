@@ -22,7 +22,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectState},
     tab::{Tab, TabBar},
-    v_flex,
+    tooltip, v_flex,
 };
 
 use crate::app::{hex_str, parse_hex, select_label, type_from_label};
@@ -311,11 +311,7 @@ impl Render for ValueEditPanel {
                     )
                     .when(is_str, |this| {
                         this.child(div().text_sm().text_color(muted).child("String 长度"))
-                            .child(
-                                div()
-                                    .w(px(76.))
-                                    .child(Input::new(&self.str_len_input).small()),
-                            )
+                            .child(div().w(px(76.)).child(Input::new(&self.str_len_input)))
                     }),
             )
             // 「当前值」：按当前类型、始终显示且可编辑
@@ -330,13 +326,7 @@ impl Render for ValueEditPanel {
                             .text_color(muted)
                             .child("当前值"),
                     )
-                    .child(value_editor(self, &muted, &primary, len, is_str))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("解码: {}", truncate_str(&decoded, 32))),
-                    ),
+                    .child(value_editor(self, &muted, &primary, len, is_str)),
             )
             // 字节级辅助编辑：BIT / HEX（「当前值」恒显示，此处两选一）
             .child(
@@ -436,7 +426,6 @@ fn value_editor(
             .gap_2()
             .items_center()
             .child(div().w(px(320.)).child(Input::new(&panel.value_input)))
-            .child(div().text_xs().text_color(*muted).child(hint))
             .into_any_element()
     }
 }

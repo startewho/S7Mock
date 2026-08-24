@@ -232,6 +232,7 @@ fn bit_cell(tab_weak: &WeakEntity<DbTab>, a: u16, byte: u8) -> impl IntoElement 
         .px_1()
         .gap_0p5()
         .w_full()
+        .items_center()
         .h_full()
         .children((0..8).rev().map(|bit| {
             let checked = byte & (1 << bit) != 0;
@@ -256,6 +257,7 @@ fn type_dropdown(tab_weak: &WeakEntity<DbTab>, addr: u16, current: S7Type) -> im
                 .xsmall()
                 .label(current.label()),
         )
+        .small()
         .dropdown_menu(move |menu, _window, _cx| {
             let mut menu = menu;
             for label in ["Bit", "Byte", "Word", "DWord", "Int", "DInt", "Real"] {

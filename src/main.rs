@@ -1,6 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use gpui::{
-    px, size, App as GApp, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
-    prelude::*,
+    App as GApp, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px,
+    size,
 };
 use gpui_component::Root;
 use s7mock::app::App;
