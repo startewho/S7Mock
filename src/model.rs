@@ -140,31 +140,6 @@ impl Default for S7Type {
     }
 }
 
-/// Value edit presentation modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum EditMode {
-    /// Bit switches (meaningful for Bit definitions).
-    #[default]
-    Bit,
-    /// Hexadecimal byte editing.
-    Hex,
-}
-
-impl EditMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            EditMode::Bit => "BIT",
-            EditMode::Hex => "HEX",
-        }
-    }
-    pub fn toggle(&self) -> Self {
-        match self {
-            EditMode::Bit => EditMode::Hex,
-            EditMode::Hex => EditMode::Bit,
-        }
-    }
-}
-
 /// Model of one DB page: address-type definitions + editor position.
 #[derive(Debug, Clone)]
 pub struct DbModel {
@@ -172,8 +147,6 @@ pub struct DbModel {
     pub types: BTreeMap<u16, S7Type>,
     /// Selected byte address (0..=1999).
     pub selected: u16,
-    /// Current edit mode.
-    pub mode: EditMode,
     /// String length currently configured when defining a String type.
     pub string_len: usize,
 }
@@ -183,7 +156,6 @@ impl Default for DbModel {
         Self {
             types: BTreeMap::new(),
             selected: 0,
-            mode: EditMode::Hex,
             string_len: 10,
         }
     }
@@ -200,6 +172,36 @@ impl DbModel {
             let len = t.byte_len() as u16;
             if base <= addr && addr < base + len {
                 return Some(*t);
+            }
+        }
+        None
+    }
+
+    /// Byte length of the type covering `addr` (auto by type; 1 for none).
+    pub fn len_at(&self, addr: u16) -> usize {
+        match self.type_at(addr) {
+            Some(S7Type::Str(n)) => n + 2,
+            Some(t) => t.byte_len(),
+            None => 1,
+        }
+    }
+
+    /// The definition range covering `addr`, if any: (group_start, end_excl).
+    pub fn group_at(&self, addr: u16) -> Option<(u16, u16)> {
+        if let Some(&t) = self.types.get(&addr) {
+            let len = match t {
+                S7Type::Str(n) => n + 2,
+                _ => t.byte_len(),
+            };
+            return Some((addr, addr.saturating_add(len as u16)));
+        }
+        for (&base, t) in &self.types {
+            let len = match t {
+                S7Type::Str(n) => n + 2,
+                _ => t.byte_len(),
+            } as u16;
+            if base <= addr && addr < base + len {
+                return Some((base, base + len));
             }
         }
         None
@@ -235,6 +237,8 @@ pub struct LogEntry {
     pub kind: String,
     /// Extra detail line (may be empty).
     pub detail: String,
+    /// Raw frame length in bytes (0 for synthetic entries).
+    pub len: usize,
     /// Full raw frame hex dump (uppercase, space separated).
     pub hex: String,
 }
@@ -298,6 +302,7 @@ pub fn frame_log_to_entry(fl: snap7_server::FrameLog) -> LogEntry {
         dir: fl.dir,
         kind: fl.kind,
         detail: fl.detail,
+        len: fl.raw.len(),
         hex,
     }
 }

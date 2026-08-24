@@ -1,24 +1,30 @@
-//! One DB page as an independent entity: owns its address-type model, all
-//! widget components (address input / type select / string-length input /
-//! hex input) and a clone of the shared `DataStore`. State survives tab
-//! switches because the entity is kept alive by the root App.
+//! One DB page as an independent entity: owns its address-type model, the
+//! value list scroll handle and all widget components (address input /
+//! type select / string-length input) plus a clone of the shared
+//! `DataStore`. State survives tab switches because the entity is kept
+//! alive by the root App.
 
-use gpui::{Context, Entity, Render, Subscription, Window, prelude::*};
+use std::rc::Rc;
+
+use gpui::{Context, Entity, Render, ScrollStrategy, Subscription, Window, px, size, prelude::*};
 use gpui_component::{
-    IndexPath,
+    IndexPath, VirtualListScrollHandle,
     input::{InputEvent, InputState},
     select::{SearchableVec, SelectState},
 };
 use snap7_server::DataStore;
 
 use crate::dialogs::type_define::open_type_define_dialog;
-use crate::model::{DbModel, S7Type};
-use crate::app::hex_str;
+use crate::dialogs::value_edit::open_value_edit_dialog;
+use crate::model::{DbModel, S7Type, DB_SIZE};
 
 /// Selectable type names offered in the type dropdown and the dialog.
 pub const TYPE_ITEMS: [&str; 8] = [
     "Bit", "Byte", "Word", "DWord", "Int", "DInt", "Real", "String",
 ];
+
+/// Uniform row height of the DB value list.
+pub const ROW_HEIGHT: f32 = 26.0;
 
 pub struct DbTab {
     pub db_number: u16,
@@ -28,7 +34,11 @@ pub struct DbTab {
     pub addr_input: Entity<InputState>,
     pub type_select: Entity<SelectState<SearchableVec<String>>>,
     pub str_len_input: Entity<InputState>,
-    pub hex_input: Entity<InputState>,
+
+    /// Persistent scroll handle of the virtual value list (jump-to-row).
+    pub list_handle: VirtualListScrollHandle,
+    /// Per-row sizes for the virtual list (uniform, cached).
+    pub item_sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
 
     /// (db, addr, len) last synced into widgets.
     pub synced: (u16, u16, usize),
@@ -57,7 +67,6 @@ impl DbTab {
         });
 
         let str_len_input = cx.new(|cx| InputState::new(window, cx).default_value("10"));
-        let hex_input = cx.new(|cx| InputState::new(window, cx).default_value("00"));
 
         let mut this = Self {
             db_number,
@@ -66,7 +75,8 @@ impl DbTab {
             addr_input,
             type_select,
             str_len_input,
-            hex_input,
+            list_handle: VirtualListScrollHandle::new(),
+            item_sizes: Rc::new((0..DB_SIZE).map(|_| size(px(0.), px(ROW_HEIGHT))).collect()),
             synced: (u16::MAX, u16::MAX, usize::MAX),
             _subscriptions: Vec::new(),
         };
@@ -98,18 +108,6 @@ impl DbTab {
             },
         ));
 
-        // Hex value input: write-through to the store when byte count matches.
-        this._subscriptions.push(cx.subscribe_in(
-            &this.hex_input,
-            window,
-            |tab, _, event, _window, cx| {
-                if let InputEvent::Change = event {
-                    let v = tab.hex_input.read(cx).value().to_string();
-                    tab.apply_hex(&v);
-                }
-            },
-        ));
-
         this
     }
 
@@ -128,10 +126,7 @@ impl DbTab {
 
     /// Byte length of the selected value (auto by type).
     pub fn selected_len(&self) -> usize {
-        match self.selected_type() {
-            S7Type::Str(_) => self.model.string_len + 2,
-            t => t.byte_len(),
-        }
+        self.model.len_at(self.model.selected)
     }
 
     pub fn read_bytes(&self, addr: u16, len: usize) -> Vec<u8> {
@@ -148,19 +143,20 @@ impl DbTab {
     // actions
     // ------------------------------------------------------------------
 
-    pub fn select_addr(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
+    /// Select an address, sync widgets and scroll the list to it.
+    pub fn select_address(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
         self.model.selected = addr.min(1999);
         self.sync_widgets(window, cx);
+        self.list_handle
+            .scroll_to_item(self.model.selected as usize, ScrollStrategy::Center);
         cx.notify();
     }
 
     pub fn apply_addr(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.trim();
         if let Ok(addr) = text.parse::<u16>() {
-            if self.model.selected != addr {
-                self.model.selected = addr.min(1999);
-                self.sync_widgets(window, cx);
-                cx.notify();
+            if (addr.min(1999)) != self.model.selected {
+                self.select_address(addr, window, cx);
             }
         }
     }
@@ -168,9 +164,7 @@ impl DbTab {
     pub fn nudge_addr(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         let next = (self.model.selected as i32 + delta).clamp(0, 1999) as u16;
         if next != self.model.selected {
-            self.model.selected = next;
-            self.sync_widgets(window, cx);
-            cx.notify();
+            self.select_address(next, window, cx);
         }
     }
 
@@ -193,8 +187,14 @@ impl DbTab {
     }
 
     /// Apply a definition coming from the type-definition dialog.
-    pub fn apply_definition(&mut self, addr: u16, t: S7Type, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_addr(addr, window, cx);
+    pub fn apply_definition(
+        &mut self,
+        addr: u16,
+        t: S7Type,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_address(addr, window, cx);
         self.model.set_type(addr, t);
         self.sync_widgets(window, cx);
         cx.notify();
@@ -216,31 +216,11 @@ impl DbTab {
         cx.notify();
     }
 
-    pub fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.model.mode = self.model.mode.toggle();
-        self.sync_widgets(window, cx);
-        cx.notify();
-    }
-
-    /// Write-through hex edit (called on every keystroke; only applied when
-    /// the byte count matches the selected type length).
-    pub fn apply_hex(&mut self, text: &str) {
-        let bytes = crate::app::parse_hex(text);
-        if bytes.len() == self.selected_len() {
-            let addr = self.model.selected;
-            self.write_bytes(addr, &bytes);
-        }
-    }
-
-    /// Toggle bit `bit` (0..7) of the byte at the selected address.
-    pub fn toggle_bit(&mut self, bit: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let addr = self.model.selected;
+    /// Toggle bit `bit` (0..7) of the byte at address `addr` (inline 勾选).
+    pub fn toggle_bit(&mut self, addr: u16, bit: u8, _window: &mut Window, cx: &mut Context<Self>) {
         let mut byte = self.read_bytes(addr, 1).first().copied().unwrap_or(0);
         byte ^= 1 << bit;
         self.write_bytes(addr, &[byte]);
-        let hex = hex_str(&[byte]);
-        self.hex_input
-            .update(cx, |s, cx| s.set_value(hex, window, cx));
         cx.notify();
     }
 
@@ -254,14 +234,31 @@ impl DbTab {
         open_type_define_dialog(window, cx, weak, addr, label, str_len);
     }
 
+    /// Open the value-edit dialog for the given address: auto-reads the bytes
+    /// according to the covering type and writes back on confirm.
+    pub fn open_edit_dialog(&mut self, addr: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let ty = self.model.type_at(addr).unwrap_or_default();
+        let len = match ty {
+            S7Type::Str(n) => n + 2,
+            _ => ty.byte_len(),
+        };
+        let bytes = self.read_bytes(addr, len);
+        let decoded = ty.decode(&bytes);
+        let str_len = if matches!(ty, S7Type::Str(_)) {
+            self.model.string_len
+        } else {
+            10
+        };
+        open_value_edit_dialog(
+            window, cx, weak, addr, ty, bytes, decoded, str_len, self.db_number,
+        );
+    }
+
     /// Push model state into the widget components.
     pub fn sync_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let addr = self.model.selected;
-        let t = self.model.type_at(addr).unwrap_or_default();
-        let len = match t {
-            S7Type::Str(_) => self.model.string_len + 2,
-            _ => t.byte_len(),
-        };
+        let len = self.model.len_at(addr);
 
         if self.synced != (self.db_number, addr, len) {
             self.synced = (self.db_number, addr, len);
@@ -270,6 +267,7 @@ impl DbTab {
             self.addr_input
                 .update(cx, |s, cx| s.set_value(addr_text, window, cx));
 
+            let t = self.model.type_at(addr).unwrap_or_default();
             let t_label = crate::app::select_label(t);
             self.type_select.update(cx, |s, cx| {
                 s.set_selected_value(&t_label, window, cx);
@@ -278,11 +276,6 @@ impl DbTab {
             let sl = self.model.string_len.to_string();
             self.str_len_input
                 .update(cx, |s, cx| s.set_value(sl, window, cx));
-
-            let bytes = self.read_bytes(addr, len);
-            let hex = hex_str(&bytes);
-            self.hex_input
-                .update(cx, |s, cx| s.set_value(hex, window, cx));
         }
     }
 }

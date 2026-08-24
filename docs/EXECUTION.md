@@ -157,3 +157,38 @@ src/
 ├─ entity/{mod,toolbar,db_tab,db_editor_view,log_panel}.rs
 └─ dialogs/{mod,type_define,confirm,about}.rs
 ```
+
+---
+
+## 8. V3 执行记录（DB 全量列表 + 值编辑弹框 + 日志表格）
+
+> 计划见 `docs/PLAN.md` §7。
+
+### 8.1 需求 ①：DB 全量列表（`entity/db_editor_view.rs` 重写）
+- 使用 `gpui_component::v_virtual_list` 虚拟列表渲染 **全部 0..1999 地址**（行高统一 26px，仅可见行参与布局，2000 行不拖性能）；
+- 每行列：地址 | HEX（本行字节，等宽字体）| bit7..0 八个勾选（点击直接写整字节落库）| 类型/值；
+- **跨行显示值**：`DbModel::group_at()` 计算定义组（起址~末址）；组内各行共享主题色浅底纹，**组首行显示 `类型 + 解码值`（超长截断 26 字）**，其余行显示延续符；
+- 行单击选中；地址输入/±按钮跳转时 `VirtualListScrollHandle::scroll_to_item(…, Center)` 自动滚动到行；
+- 顶部保留：地址跳转条 + 数据类型 Select + String 长度 + 「编辑选中行…」/「定义/修改类型…」/「清除类型」按钮。
+
+### 8.2 需求 ②：值编辑弹框（`dialogs/value_edit.rs` 新增）
+- 「编辑选中行…」打开；**打开时按所选类型自动读取** len 字节并解码展示当前值；
+- Bit → 8 个位勾选（Rc<RefCell<[bool;8]>> 状态）；String → 文本输入（按 `max_len/cur_len` 编码回写，含 2 字节头）；其余 → HEX 输入（字节数须匹配，否则忽略）；
+- 确定 → 写回共享 `DataStore`（`WriteBytes`），客户端即时可见。
+
+### 8.3 需求 ③：日志表格（`entity/log_panel.rs` 重写）
+- 表头：时间 | 方向 | 类型 | 摘要 | **长度B** | HEX | **复制**；`LogEntry` 增加 `len` 字段；
+- 每行「复制」：`cx.write_to_clipboard(ClipboardItem::new_string("[时间] IN/OUT 类型 摘要\n[N B]\nHEX: …"))`；
+- **折叠/展开**：「折叠 ▼ / 展开 ▲」切换，折叠时仅保留表头条（34px 高）；
+- 展示最近 300 条。
+
+### 8.4 清理与结构
+- `DbTab` 移除内联 HEX 控件/`apply_hex`；`EditMode` 从 `model.rs` 删除（编辑统一走弹框，bit 勾选仍内联）；
+- `DbModel` 新增 `len_at()`、`group_at()`；`DbTab` 持有 `VirtualListScrollHandle` + 缓存 `item_sizes`；
+- `App` 轮询保持 250ms 无条件 notify（虚拟列表使重绘成本仅限可见行）。
+
+### 8.5 验证
+- `cargo build`：0 警告；
+- `cargo test`：4/4 集成测试通过（读写往返 / 位访问 / CPU 档案 / 日志原文 / 启停）；
+- `cargo test -p snap7-server`：18/18；
+- GUI 冒烟：`target\debug\s7mock.exe` 运行 6 秒无崩溃/无报错。

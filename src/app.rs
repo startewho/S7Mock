@@ -132,6 +132,7 @@ impl App {
                         dir: snap7_server::FrameDir::Out,
                         kind: "SERVER".into(),
                         detail: format!("bound on 127.0.0.1:{}", self.port),
+                        len: 0,
                         hex: String::new(),
                     });
                     cx.notify();
@@ -153,6 +154,7 @@ impl App {
                 dir: snap7_server::FrameDir::Out,
                 kind: "SERVER".into(),
                 detail: "server stopped".into(),
+                len: 0,
                 hex: String::new(),
             });
             cx.notify();

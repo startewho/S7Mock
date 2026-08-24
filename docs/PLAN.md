@@ -115,3 +115,31 @@ src/
 - `cargo build` 无警告；`cargo test` 全绿（含集成测试）；
 - GUI 冒烟：启动/停止服务（含确认弹框）、打开类型定义弹框并应用、关于弹框可关闭；
 - 结构：`src/entity/`、`src/dialogs/` 职责清晰，无跨层 `&mut App` 巨兽。
+
+---
+
+## 7. V3 计划（DB 全量列表 + 值编辑弹框 + 日志表格）
+
+> 需求：① DB 数据全部列表展示（具体地址 / Byte HEX / bit 勾选 / 按类型跨行显示值）；
+> ② 选中行→弹框按类型自动读值并允许修改回写；③ 日志表格化、可复制、可折叠。
+
+### 7.1 DB 全量列表（`entity/db_editor_view.rs` 重写）
+- 用 `gpui_component::v_virtual_list`（虚拟列表，仅渲染可见行）展示 0..1999 全部地址，行高统一 26px；
+- 列：地址 | HEX（本行字节）| bit7..bit0（8 个勾选，直接写整字节）| 类型/值；
+- 跨行显示值：`DbModel::type_at` 按范围归属类型；定义组内各行共享浅底色，组首行显示 `类型 + 解码值`，其余行显示延续标记 → 视觉上“跨行”；
+- 行单击选中，跳转/±按钮联动 `VirtualListScrollHandle::scroll_to_item` 自动滚动到所选行。
+
+### 7.2 值编辑弹框（`dialogs/value_edit.rs` 新增）
+- 由 DB 页「编辑选中行」按钮或行内编辑入口打开；打开时**按所选类型自动读取** len 字节；
+- Bit → 8 个位勾选；String → 文本输入（按 `max_len`/`cur_len` 编码回写）；其余 → HEX 输入（字节数须匹配）；
+- 确定回写 `DataStore`（同一共享实例，客户端即时可见）。
+
+### 7.3 日志表格（`entity/log_panel.rs` 重写）
+- 表头：时间 | 方向 | 类型 | 摘要 | 长度B | HEX | 复制；
+- 每行「复制」按钮：`window.write_to_clipboard(ClipboardItem::new_string(...))` 复制一行完整收发文本（含 HEX）；
+- 可折叠：表头「折叠/展开」切换，折叠时只保留表头条；`LogEntry` 增加 `len` 字段；
+- App 轮询仅在日志/状态实际变化时 `notify`，减少重绘。
+
+### 7.4 其它
+- `DbTab` 移除内联 hex 编辑控件与 `EditMode`（编辑统一走弹框，bit 勾选仍内联）；
+- `model.rs` 的 `EditMode`/`hex_input` 相关清理；日志条目加 `len`。
