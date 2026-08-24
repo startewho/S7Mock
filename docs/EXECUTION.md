@@ -343,3 +343,32 @@ src/
 ### 13.3 验证
 - `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
 - GUI 冒烟：运行 7 秒无崩溃/无报错。
+
+---
+
+## 14. 热修复：编辑弹框修改当前值导致界面卡死（V9）
+
+> 现象：编辑数值界面修改「当前值」直接卡死（事件循环 / 实体重入）。
+
+### 14.1 根因
+- `InputState::set_value` → `replace_text_in_range` → **同步 `cx.emit(InputEvent::Change)`**；
+- 原 `sync_views` 对非聚焦输入框**无条件 `set_value`**：
+  当前值 Change → sync → HEX set_value → HEX Change → sync → HEX set_value → …无限循环；
+  且 `p.update` 在 Change 回调内重入同一个面板实体（双重可变借用 / 事件风暴）→ 界面卡死。
+
+### 14.2 修复（`dialogs/value_edit.rs`）
+1. **`set_bytes` 幂等**：字节未变化返回 false → `apply_*` 不再触发同步；
+2. **`sync_views` 差异回写**：仅当目标输入框文本与最新字节渲染不同才 `set_value`
+   （相同即跳过，从源头切断 Change→set_value 链）；
+3. **`syncing: Rc<Cell<bool>>` 同步标志**：`sync_views` 期间置位，各输入框 Change 回调
+   在 `p.update` **之前**短路返回（消除 set_value 引发的重入）；
+4. 保留 Focus/Blur 聚焦跟踪：用户正在输入的框不被覆盖；失焦后（active=None）下一次同步
+   自动补齐最新值（即“失焦时更新”的效果仍在）。
+
+### 14.3 额外收获（单元测试抓到真 Bug）
+- 新增 `parse_typed` / `encode_string` 单元测试：**Word 大端字节序错误**——`u64.to_be_bytes()`
+  为 8 字节，Word 应取 `[6..8]`（原误取 `[2..4]` 导致 Word=65535 写为 0x0000）——已修复。
+
+### 14.4 验证
+- `cargo test`：3 个新单元测试 + 4 个集成测试全过；
+- 20 秒长跑 GUI 冒烟：稳定运行无崩溃/无报错；`cargo build` 0 警告。

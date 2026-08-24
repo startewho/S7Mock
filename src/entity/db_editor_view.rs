@@ -128,8 +128,8 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                 .w_full()
                 .h_full()
                 .flex()
+                .gap_1()
                 .items_center()
-                .font_family("Consolas")
                 .child(format!("{byte:02X}"))
                 .into_any_element(),
             2 => bit_cell(&self.tab, a, byte).into_any_element(),
@@ -249,7 +249,7 @@ fn bit_cell(tab_weak: &WeakEntity<DbTab>, a: u16, byte: u8) -> impl IntoElement 
 /// Fixed-length type dropdown for a table row (String excluded).
 fn type_dropdown(tab_weak: &WeakEntity<DbTab>, addr: u16, current: S7Type) -> impl IntoElement {
     let weak = tab_weak.clone();
-    DropdownButton::new(SharedString::from(format!("dd-{addr}")))
+    let down = DropdownButton::new(SharedString::from(format!("dd-{addr}")))
         .button(
             Button::new(SharedString::from(format!("ddb-{addr}")))
                 .ghost()
@@ -273,7 +273,14 @@ fn type_dropdown(tab_weak: &WeakEntity<DbTab>, addr: u16, current: S7Type) -> im
                 ));
             }
             menu
-        })
+        });
+    div()
+        .px_1()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(down)
 }
 
 // ---------------------------------------------------------------------------
@@ -322,7 +329,7 @@ fn top_bar(
                         .text_color(cx.theme().muted_foreground)
                         .child("地址"),
                 )
-                .child(div().w(px(100.)).child(Input::new(&tab.addr_input).small()))
+                .child(div().w(px(100.)).child(Input::new(&tab.addr_input)))
                 .child(
                     Button::new("nudge-m10")
                         .ghost()

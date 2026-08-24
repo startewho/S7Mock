@@ -5,16 +5,15 @@
 //! through [`ToolbarEvent`] which the root [`crate::app::App`] subscribes to.
 
 use gpui::{
-    Context, Entity, EventEmitter, ParentElement, Render, Styled, Subscription, Window, div, px,
-    prelude::*,
+    Context, Entity, EventEmitter, ParentElement, Render, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
-    Sizable as _, WindowExt as _,
-    ActiveTheme, IndexPath,
+    ActiveTheme, IndexPath, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
+    h_flex,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectState},
-    h_flex,
 };
 
 use crate::dialogs::about::open_about_dialog;
@@ -167,14 +166,24 @@ impl Render for Toolbar {
             .bg(cx.theme().background)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("CPU 类型"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("CPU 类型"),
+            )
             .child(
                 div()
                     .w(px(150.))
                     .child(Select::new(&self.cpu_select).placeholder("选择 CPU")),
             )
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("端口"))
-            .child(Input::new(&self.port_input).small().w(px(96.)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("端口"),
+            )
+            .child(Input::new(&self.port_input).w(px(96.)))
             .child(if running {
                 Button::new("btn-server")
                     .danger()

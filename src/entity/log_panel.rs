@@ -7,13 +7,14 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClipboardItem, Context, Entity, ParentElement, Render, SharedString, Styled, Window, div,
-    px, prelude::*,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable as _,
     button::{Button, ButtonVariants as _},
+    h_flex,
     table::{Column, Table, TableState},
-    h_flex, v_flex,
+    v_flex,
 };
 
 use crate::model::{LogEntry, LogModel, frame_log_to_entry};
@@ -34,13 +35,28 @@ impl Default for LogTableDelegate {
 impl LogTableDelegate {
     pub fn new() -> Self {
         let columns = vec![
-            Column::new("time", "时间").width(px(92.)).movable(false).resizable(false),
-            Column::new("dir", "方向").width(px(44.)).movable(false).resizable(false),
+            Column::new("time", "时间")
+                .width(px(92.))
+                .movable(false)
+                .resizable(false),
+            Column::new("dir", "方向")
+                .width(px(44.))
+                .movable(false)
+                .resizable(false),
             Column::new("kind", "类型").width(px(116.)).movable(false),
             Column::new("detail", "摘要").width(px(240.)).movable(false),
-            Column::new("len", "长度B").width(px(58.)).movable(false).resizable(false),
-            Column::new("hex", "HEX（原始帧）").width(px(430.)).movable(false),
-            Column::new("copy", "复制").width(px(56.)).movable(false).resizable(false).selectable(false),
+            Column::new("len", "长度B")
+                .width(px(58.))
+                .movable(false)
+                .resizable(false),
+            Column::new("hex", "HEX（原始帧）")
+                .width(px(430.))
+                .movable(false),
+            Column::new("copy", "复制")
+                .width(px(56.))
+                .movable(false)
+                .resizable(false)
+                .selectable(false),
         ];
         Self {
             logs: Rc::new(RefCell::new(Vec::new())),
@@ -137,7 +153,6 @@ impl gpui_component::table::TableDelegate for LogTableDelegate {
             5 => div()
                 .px_1()
                 .w_full()
-                .font_family("Consolas")
                 .child(truncate_text(&e.hex, 360))
                 .into_any_element(),
             _ => {
@@ -279,7 +294,11 @@ impl Render for LogPanel {
                 Button::new("btn-log-collapse")
                     .ghost()
                     .small()
-                    .label(if self.collapsed { "展开 ▲" } else { "折叠 ▼" })
+                    .label(if self.collapsed {
+                        "展开 ▲"
+                    } else {
+                        "折叠 ▼"
+                    })
                     .on_click(cx.listener(|lp, _, _window, cx| {
                         lp.toggle_collapsed(cx);
                     })),
@@ -300,6 +319,11 @@ impl Render for LogPanel {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(bar)
-            .child(div().flex_1().min_h_0().child(Table::new(&self.table_state).small()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Table::new(&self.table_state).small()),
+            )
     }
 }

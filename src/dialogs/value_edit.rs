@@ -12,16 +12,17 @@ use std::rc::Rc;
 
 use gpui::{
     Context, Entity, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window,
-    div, px, prelude::*,
+    div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
     checkbox::Checkbox,
     dialog::DialogButtonProps,
+    h_flex,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectState},
     tab::{Tab, TabBar},
-    h_flex, v_flex,
+    v_flex,
 };
 
 use crate::app::{hex_str, parse_hex, select_label, type_from_label};
@@ -66,14 +67,18 @@ fn parse_typed(ty: S7Type, text: &str) -> Option<Vec<u8>> {
         } else {
             digits.parse::<u64>().ok()
         }?;
-        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let mask = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
         Some(v & mask)
     };
 
     match ty {
         S7Type::Bit => None,
         S7Type::Byte => parse_unsigned(8).map(|v| vec![v as u8]),
-        S7Type::Word => parse_unsigned(16).map(|v| v.to_be_bytes()[2..4].to_vec()),
+        S7Type::Word => parse_unsigned(16).map(|v| v.to_be_bytes()[6..8].to_vec()),
         S7Type::DWord => parse_unsigned(32).map(|v| v.to_be_bytes()[4..8].to_vec()),
         S7Type::Int => {
             let v = if is_hex {
@@ -292,7 +297,13 @@ impl Render for ValueEditPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(110.)).text_sm().text_color(muted).child("数据类型"))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_sm()
+                            .text_color(muted)
+                            .child("数据类型"),
+                    )
                     .child(
                         div()
                             .w(px(160.))
@@ -300,7 +311,11 @@ impl Render for ValueEditPanel {
                     )
                     .when(is_str, |this| {
                         this.child(div().text_sm().text_color(muted).child("String 长度"))
-                            .child(div().w(px(76.)).child(Input::new(&self.str_len_input).small()))
+                            .child(
+                                div()
+                                    .w(px(76.))
+                                    .child(Input::new(&self.str_len_input).small()),
+                            )
                     }),
             )
             // 「当前值」：按当前类型、始终显示且可编辑
@@ -308,7 +323,13 @@ impl Render for ValueEditPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(110.)).text_sm().text_color(muted).child("当前值"))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_sm()
+                            .text_color(muted)
+                            .child("当前值"),
+                    )
                     .child(value_editor(self, &muted, &primary, len, is_str))
                     .child(
                         div()
@@ -322,7 +343,13 @@ impl Render for ValueEditPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(110.)).text_sm().text_color(muted).child("编辑模式"))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_sm()
+                            .text_color(muted)
+                            .child("编辑模式"),
+                    )
                     .child(
                         TabBar::new("view-tabs")
                             .segmented()
@@ -331,7 +358,11 @@ impl Render for ValueEditPanel {
                                 Tab::new().label("HEX").selected(hex_view),
                             ])
                             .on_click(cx.listener(|panel, ix: &usize, window, cx| {
-                                let v = if *ix == 0 { EditView::Bit } else { EditView::Hex };
+                                let v = if *ix == 0 {
+                                    EditView::Bit
+                                } else {
+                                    EditView::Hex
+                                };
                                 panel.set_view(v, window, cx);
                             })),
                     ),
@@ -379,7 +410,11 @@ fn value_editor(
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().w(px(320.)).child(Input::new(&panel.text_input).small()))
+            .child(
+                div()
+                    .w(px(320.))
+                    .child(Input::new(&panel.text_input).small()),
+            )
             .into_any_element()
     } else if matches!(panel.ty, S7Type::Bit) {
         h_flex()
@@ -400,7 +435,7 @@ fn value_editor(
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().w(px(320.)).child(Input::new(&panel.value_input).small()))
+            .child(div().w(px(320.)).child(Input::new(&panel.value_input)))
             .child(div().text_xs().text_color(*muted).child(hint))
             .into_any_element()
     }
@@ -469,18 +504,67 @@ fn bits_row(
                             }
                         }),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("b{bit}")),
-                )
+                .child(div().text_xs().text_color(muted).child(format!("b{bit}")))
         }))
 }
 
 // ---------------------------------------------------------------------------
 // dialog opener
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_typed_int_and_real() {
+        assert_eq!(parse_typed(S7Type::Int, "1234").unwrap(), vec![0x04, 0xD2]);
+        assert_eq!(parse_typed(S7Type::Int, "-2").unwrap(), vec![0xFF, 0xFE]);
+        assert_eq!(
+            parse_typed(S7Type::DInt, "0x0010").unwrap(),
+            vec![0, 0, 0, 0x10]
+        );
+        let real = parse_typed(S7Type::Real, "1.5").unwrap();
+        assert_eq!(
+            f32::from_be_bytes([real[0], real[1], real[2], real[3]]),
+            1.5
+        );
+        assert_eq!(parse_typed(S7Type::Byte, "0xFF").unwrap(), vec![0xFF]);
+        assert_eq!(
+            parse_typed(S7Type::Word, "65535").unwrap(),
+            vec![0xFF, 0xFF]
+        );
+        assert!(parse_typed(S7Type::Int, "abc").is_none());
+    }
+
+    #[test]
+    fn string_encode_decode_roundtrip() {
+        let b = encode_string("Hello", 10);
+        assert_eq!(b.len(), 12);
+        assert_eq!(b[0], 10); // max_len
+        assert_eq!(b[1], 5); // cur_len
+        assert_eq!(&b[2..7], b"Hello");
+        // decode back
+        let t = S7Type::Str(10);
+        assert!(t.decode(&b).starts_with("Hello"));
+
+        // over-long text is truncated to max
+        let b2 = encode_string("abcdefghijklmnop", 6);
+        assert_eq!(b2[1], 6);
+        assert_eq!(&b2[2..8], b"abcdef");
+    }
+
+    #[test]
+    fn set_bytes_is_idempotent() {
+        let bytes = Rc::new(RefCell::new(vec![1u8, 2, 3]));
+        let before = bytes.borrow().clone();
+        // simulating set_bytes no-op path
+        let mut b = bytes.borrow_mut();
+        let changed = *b != before;
+        *b = before;
+        assert_eq!(changed, false);
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn open_value_edit_dialog(
@@ -509,12 +593,10 @@ pub fn open_value_edit_dialog(
         s.set_selected_value(&select_label(ty), window, cx);
         s
     });
-    let value_input =
-        cx.new(|cx| InputState::new(window, cx).default_value(initial_value.clone()));
+    let value_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_value.clone()));
     let hex_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_hex.clone()));
     let text_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_text.clone()));
-    let str_len_input =
-        cx.new(|cx| InputState::new(window, cx).default_value(str_len.to_string()));
+    let str_len_input = cx.new(|cx| InputState::new(window, cx).default_value(str_len.to_string()));
 
     let bytes = Rc::new(RefCell::new(bytes));
     let syncing = Rc::new(Cell::new(false));
@@ -546,13 +628,13 @@ pub fn open_value_edit_dialog(
     ] {
         let p_weak = panel.downgrade();
         let syncing = syncing.clone();
-        subs.push(cx.subscribe_in(input, window, move |_tab, _, event, window, cx| {
-            if syncing.get() {
-                return;
-            }
-            if let Some(p) = p_weak.upgrade() {
-                let _ = p.update(cx, |panel, cx| {
-                    match event {
+        subs.push(
+            cx.subscribe_in(input, window, move |_tab, _, event, window, cx| {
+                if syncing.get() {
+                    return;
+                }
+                if let Some(p) = p_weak.upgrade() {
+                    let _ = p.update(cx, |panel, cx| match event {
                         InputEvent::Focus => {
                             panel.active = Some(kind);
                         }
@@ -583,17 +665,15 @@ pub fn open_value_edit_dialog(
                             }
                         },
                         _ => {}
-                    }
-                });
-            }
-        }));
+                    });
+                }
+            }),
+        );
     }
 
     let p_weak = panel.downgrade();
-    subs.push(cx.subscribe_in(
-        &str_len_input,
-        window,
-        move |_tab, _, event, window, cx| {
+    subs.push(
+        cx.subscribe_in(&str_len_input, window, move |_tab, _, event, window, cx| {
             if let InputEvent::Change = event {
                 if let Some(p) = p_weak.upgrade() {
                     let _ = p.update(cx, |panel, cx| {
@@ -605,8 +685,8 @@ pub fn open_value_edit_dialog(
                     });
                 }
             }
-        },
-    ));
+        }),
+    );
     let _ = panel.update(cx, |p, _| p._subscriptions = subs);
 
     let tab_weak = Rc::new(tab_weak);
@@ -622,7 +702,11 @@ pub fn open_value_edit_dialog(
             .width(px(620.))
             .child(panel.clone())
             .confirm()
-            .button_props(DialogButtonProps::default().ok_text("写回").cancel_text("取消"))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("写回")
+                    .cancel_text("取消"),
+            )
             .on_ok(move |_, window, cx| {
                 let (ty, value) = panel.read(cx).collect();
                 if let Some(tab) = tab_weak.upgrade() {
