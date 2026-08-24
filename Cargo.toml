@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/snap7-server"]
+
+[package]
+name = "s7mock"
+version = "0.1.0"
+edition = "2024"
+description = "S7 server mock client (gpui + gpui-component + snap7-server)"
+license = "MIT"
+
+[dependencies]
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+gpui-component-assets = "0.5.1"
+snap7-server = { path = "crates/snap7-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+chrono = "0.4"
+bytes = "1"
+
+[dev-dependencies]
+snap7-client = "0.1.7"
+anyhow = "1"
+
+[profile.dev]
+opt-level = 1
