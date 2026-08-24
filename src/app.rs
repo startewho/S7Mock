@@ -5,12 +5,12 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Entity, ParentElement, Render, Styled, Subscription, Timer, Window, prelude::*};
+use gpui::{Context, Entity, ParentElement, Render, Styled, Subscription, Timer, Window, div, prelude::*};
 use gpui_component::{
-    Selectable as _,
-    Root,
+    ActiveTheme, Selectable as _,
+    Root, TitleBar,
     tab::{Tab, TabBar},
-    v_flex,
+    h_flex, v_flex,
 };
 
 use crate::entity::db_tab::DbTab;
@@ -40,7 +40,7 @@ impl App {
         let toolbar = cx.new(|cx| Toolbar::new(window, cx));
         let dbs: [Entity<DbTab>; DB_COUNT] =
             std::array::from_fn(|i| cx.new(|cx| DbTab::new(i as u16 + 1, store.clone(), window, cx)));
-        let log_panel = cx.new(|_cx| LogPanel::new());
+        let log_panel = cx.new(|cx| LogPanel::new(window, cx));
 
         let mut this = Self {
             runtime,
@@ -71,8 +71,7 @@ impl App {
                 ToolbarEvent::ClearLogs => {
                     this.log_panel
                         .update(cx, |lp, cx| {
-                            lp.clear();
-                            cx.notify();
+                            lp.clear(cx);
                         });
                 }
             },
@@ -88,7 +87,7 @@ impl App {
                     let frames = app.runtime.drain_logs();
                     if !frames.is_empty() {
                         app.log_panel.update(cx, |lp, cx| {
-                            lp.push_frames(frames);
+                            lp.push_frames(frames, cx);
                             cx.notify();
                         });
                     }
@@ -134,7 +133,7 @@ impl App {
                         detail: format!("bound on 127.0.0.1:{}", self.port),
                         len: 0,
                         hex: String::new(),
-                    });
+                    }, cx);
                     cx.notify();
                 });
             }
@@ -156,7 +155,7 @@ impl App {
                 detail: "server stopped".into(),
                 len: 0,
                 hex: String::new(),
-            });
+            }, cx);
             cx.notify();
         });
         cx.notify();
@@ -174,24 +173,42 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
-            .child(self.toolbar.clone())
+            .child(
+                TitleBar::new().child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child("S7Mock — S7 Server Mock"),
+                        )
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("ISO-on-TCP · 127.0.0.1")),
+                ),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
+                    .child(self.toolbar.clone())
                     .child(
-                        TabBar::new("db-tabs").children((0..DB_COUNT).map(|i| {
-                            Tab::new()
-                                .label(format!("DB{}", i + 1))
-                                .selected(i == self.active_db)
-                                .on_click(cx.listener(move |app, _, _window, cx| {
-                                    app.set_active_db(i, cx);
-                                }))
-                        })),
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                TabBar::new("db-tabs").children((0..DB_COUNT).map(|i| {
+                                    Tab::new()
+                                        .label(format!("DB{}", i + 1))
+                                        .selected(i == self.active_db)
+                                        .on_click(cx.listener(move |app, _, _window, cx| {
+                                            app.set_active_db(i, cx);
+                                        }))
+                                })),
+                            )
+                            .child(self.dbs[self.active_db].clone()),
                     )
-                    .child(self.dbs[self.active_db].clone()),
+                    .child(self.log_panel.clone()),
             )
-            .child(self.log_panel.clone())
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))

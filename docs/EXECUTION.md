@@ -192,3 +192,32 @@ src/
 - `cargo test`：4/4 集成测试通过（读写往返 / 位访问 / CPU 档案 / 日志原文 / 启停）；
 - `cargo test -p snap7-server`：18/18；
 - GUI 冒烟：`target\debug\s7mock.exe` 运行 6 秒无崩溃/无报错。
+
+---
+
+## 9. V4 执行记录（Table 组件化 + 自定义标题栏 + 弹框 Bit/HEX 切换）
+
+> 计划见 `docs/PLAN.md` §8。
+
+### 9.1 DB / 日志列表改用 gpui-component `Table`
+- **DB 列表**（`entity/db_editor_view.rs`）：`DbTableDelegate`（`WeakEntity<DbTab>`，渲染期实时读 store 字节/类型组）驱动
+  `TableState<DbTableDelegate>`；列 地址(固定左) | HEX | bit 7..0（8 勾选，点击经 `tab_weak.update → toggle_bit` 落库）| 类型/值（定义组着色，组首行显示解码值，超长截断）；
+  `TableEvent::SelectRow` → 回写 `model.selected` + 同步控件；`TableEvent::DoubleClickedRow` → 直接打开编辑弹框；
+  地址栏跳转 → `set_selected_row + scroll_to_row`。
+- **日志列表**（`entity/log_panel.rs`）：`LogTableDelegate` 持快照 `Rc<RefCell<Vec<LogEntry>>>`（push 时 `sync_table` 重建快照 + `refresh`，上限 300 行）；
+  列 时间 | 方向 | 类型 | 摘要 | 长度B | HEX | 复制；复制按钮 `cx.write_to_clipboard`；保留折叠/展开。
+- 删除 `v_virtual_list` / `VirtualListScrollHandle` / `item_sizes` 自绘路径。
+
+### 9.2 自定义标题栏（无系统标题栏）
+- `main.rs`：`WindowOptions.titlebar = TitlebarOptions{ title:"S7Mock…", appears_transparent:true, .. }`（gpui 0.2.2 Windows 默认不创建 `WS_CAPTION` → 无系统标题栏）；
+- `app.rs` 根渲染 `gpui_component::TitleBar`：标题文本 + 右侧系统 最小化/最大化(还原)/关闭 按钮（`WindowControlArea::{Drag,Min,Max,Close}` → Windows WM_NCHITTEST 原生处理）、拖动与双击最大化由系统标题区域行为接管。
+
+### 9.3 编辑弹窗：按类型输入 + Bit/HEX 切换
+- 新增 `ValueEditPanel` entity（`dialogs/value_edit.rs`）：`mode: Bit|Hex` 可切换按钮（⇄）；
+  - BIT：值内每个字节 **一行 8 个 Checkbox**（多位时每字节一行）；
+  - HEX：String → **文本直接输入**（按 max_len/cur_len + 2 字节头编码）；其余 → HEX 输入（字节数须匹配）；
+- 打开时仍按类型自动读取当前值并展示；确定 `panel.collect()` 组包 → 回写共享 `DataStore`。
+
+### 9.4 验证
+- `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
+- GUI 冒烟：运行 7 秒无崩溃/无报错（含自定义标题栏渲染路径）。

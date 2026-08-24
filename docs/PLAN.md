@@ -143,3 +143,23 @@ src/
 ### 7.4 其它
 - `DbTab` 移除内联 hex 编辑控件与 `EditMode`（编辑统一走弹框，bit 勾选仍内联）；
 - `model.rs` 的 `EditMode`/`hex_input` 相关清理；日志条目加 `len`。
+
+---
+
+## 8. V4 计划（Table 组件化 + 自定义标题栏 + 弹框 Bit/HEX 切换）
+
+### 8.1 DB/日志列表改用 gpui-component `Table`
+- 用 `table::{Table, TableState, TableDelegate, Column}` 替换自绘虚拟列表：
+  - **DB 列表**：`DbTableDelegate`（持有 `WeakEntity<DbTab>`，渲染期实时读 store 字节与类型组）→ 列 地址/HEX/bit(8 勾选)/类型值；`TableEvent::{SelectRow, DoubleClickedRow}` 驱动选中与「双击直接编辑」；地址栏跳转 `set_selected_row` + `scroll_to_row`；
+  - **日志列表**：`LogTableDelegate`（数据快照 `Rc<RefCell<Vec<LogEntry>>>`，push 时同步）→ 列 时间/方向/类型/摘要/长度B/HEX/复制。
+- 删除 `v_virtual_list` / `VirtualListScrollHandle` 自绘路径。
+
+### 8.2 自定义标题栏（去掉系统标题栏）
+- `WindowOptions.titlebar = Some(TitlebarOptions{ title:"S7Mock", appears_transparent:true, .. })`（gpui 0.2.2 Windows 默认不创建 WS_CAPTION，天然无系统标题栏）；
+- 渲染 `gpui_component::TitleBar`（内置拖动区 `WindowControlArea::Drag` + 原生 最小化/最大化/关闭 按钮，拖动/双击最大化由系统 WM_NCHITTEST 处理）。
+
+### 8.3 编辑弹窗按类型输入 + Bit/HEX 切换
+- 新增 `ValueEditPanel` entity（`dialogs/value_edit.rs`）：`mode: Bit|Hex` 可切换；
+  - **Bit 模式**：值内每个字节一行 8 个 Checkbox；
+  - **Hex 模式**：String→文本输入（直接按字符），其余→HEX 输入；
+- 确定由面板 `collect()` 组包回写 store；其余沿用 V3 自动读值。

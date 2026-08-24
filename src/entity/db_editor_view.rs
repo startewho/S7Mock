@@ -1,9 +1,10 @@
-//! DB value list (virtualized, shows ALL 0..1999 addresses): columns
-//! 地址 | HEX | bit 勾选 | 类型/值（定义组跨行着色，组首行显示解码值）.
-//! Row click selects; the value-edit dialog writes back per type.
+//! DB value table (gpui-component `Table`): shows ALL 0..1999 addresses
+//! virtually. Columns 地址 | HEX | bit 勾选 | 类型/值（定义组跨行着色，
+//! 组首行显示解码值）。行选择通过 `TableEvent` 回写 DbTab；双击直接编辑。
 
 use gpui::{
-    Context, InteractiveElement, ParentElement, SharedString, Styled, Window, div, px, prelude::*,
+    App, Context, InteractiveElement, ParentElement, SharedString, Styled, WeakEntity, Window, div,
+    px, prelude::*,
 };
 use gpui_component::{
     ActiveTheme, Sizable as _,
@@ -11,12 +12,179 @@ use gpui_component::{
     checkbox::Checkbox,
     input::Input,
     select::Select,
-    v_virtual_list,
+    table::{Column, Table, TableState},
     h_flex, v_flex,
 };
 
-use crate::entity::db_tab::{DbTab, ROW_HEIGHT};
-use crate::model::S7Type;
+use crate::entity::db_tab::DbTab;
+use crate::model::{S7Type, DB_SIZE};
+
+/// Table delegate reading live data from the owning DbTab entity.
+pub struct DbTableDelegate {
+    tab: WeakEntity<DbTab>,
+    columns: Vec<Column>,
+}
+
+impl DbTableDelegate {
+    pub fn new(tab: WeakEntity<DbTab>) -> Self {
+        let columns = vec![
+            Column::new("addr", "地址").width(px(68.)).fixed_left(),
+            Column::new("hex", "HEX").width(px(70.)).resizable(false),
+            Column::new("bit", "bit 7..0").width(px(150.)),
+            Column::new("value", "类型 / 值（定义组跨行显示）")
+                .width(px(420.))
+                .movable(false),
+        ];
+        Self { tab, columns }
+    }
+
+    fn tab<'a>(&self, cx: &'a App) -> Option<&'a DbTab> {
+        let tab = self.tab.upgrade()?;
+        Some(tab.read(cx))
+    }
+}
+
+impl gpui_component::table::TableDelegate for DbTableDelegate {
+    fn columns_count(&self, _cx: &App) -> usize {
+        self.columns.len()
+    }
+
+    fn rows_count(&self, _cx: &App) -> usize {
+        DB_SIZE
+    }
+
+    fn column(&self, col_ix: usize, _cx: &App) -> &Column {
+        &self.columns[col_ix]
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .w_full()
+            .px_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(self.columns[col_ix].name.clone())
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let bg = if let Some(tab) = self.tab(cx) {
+            if tab.model.group_at(row_ix as u16).is_some() {
+                cx.theme().primary.opacity(0.08)
+            } else {
+                cx.theme().transparent
+            }
+        } else {
+            cx.theme().transparent
+        };
+        div().id(("row", row_ix)).bg(bg).text_xs()
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let a = row_ix as u16;
+        let Some(tab) = self.tab(cx) else {
+            return div().into_any_element();
+        };
+
+        let byte = tab.read_bytes(a, 1).first().copied().unwrap_or(0);
+        let group = tab.model.group_at(a);
+        let selected = tab.model.selected == a;
+
+        match col_ix {
+            0 => div()
+                .px_1()
+                .w_full()
+                .text_color(if selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(format!("{a}"))
+                .into_any_element(),
+            1 => div()
+                .px_1()
+                .w_full()
+                .font_family("Consolas")
+                .child(format!("{byte:02X}"))
+                .into_any_element(),
+            2 => bit_cell(&self.tab, a, byte).into_any_element(),
+            _ => {
+                let (text, color) = if let Some((start, _end)) = group {
+                    if start == a {
+                        let t = tab.model.types.get(&start).copied().unwrap_or_default();
+                        let l = match t {
+                            S7Type::Str(n) => n + 2,
+                            _ => t.byte_len(),
+                        };
+                        let bs = tab.read_bytes(start, l);
+                        let mut v = t.decode(&bs);
+                        if v.chars().count() > 26 {
+                            v = v.chars().take(26).collect::<String>();
+                            v.push('…');
+                        }
+                        (format!("{} {}", t.label(), v), cx.theme().primary)
+                    } else {
+                        ("· · ·".to_string(), cx.theme().primary)
+                    }
+                } else {
+                    (String::new(), cx.theme().muted_foreground)
+                };
+                div()
+                    .px_1()
+                    .w_full()
+                    .text_color(color)
+                    .child(text)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_last_empty_col(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        h_flex().w_1().h_full().flex_shrink_0()
+    }
+}
+
+/// One row of 8 bit checkboxes writing the byte at `a` via the DbTab entity.
+fn bit_cell(tab_weak: &WeakEntity<DbTab>, a: u16, byte: u8) -> impl IntoElement {
+    h_flex()
+        .px_1()
+        .gap_0p5()
+        .w_full()
+        .children((0..8).rev().map(|bit| {
+            let checked = byte & (1 << bit) != 0;
+            let tab_weak = tab_weak.clone();
+            Checkbox::new(SharedString::from(format!("b{bit}-{a}")))
+                .checked(checked)
+                .on_click(move |_checked, window, cx| {
+                    if let Some(tab) = tab_weak.upgrade() {
+                        let _ = tab.update(cx, |tab, cx| tab.toggle_bit(a, bit, window, cx));
+                    }
+                })
+        }))
+}
+
+// ---------------------------------------------------------------------------
+// page assembly (runs in the DbTab entity context)
+// ---------------------------------------------------------------------------
 
 pub fn render(tab: &mut DbTab, _window: &mut Window, cx: &mut Context<DbTab>) -> impl IntoElement {
     let addr = tab.addr();
@@ -27,13 +195,8 @@ pub fn render(tab: &mut DbTab, _window: &mut Window, cx: &mut Context<DbTab>) ->
         .flex_1()
         .min_h_0()
         .child(top_bar(tab, cx, addr, cur_type, len))
-        .child(header_row(cx))
-        .child(value_list(tab, cx))
+        .child(div().flex_1().min_h_0().child(Table::new(&tab.table_state).small()))
 }
-
-// ---------------------------------------------------------------------------
-// top bar
-// ---------------------------------------------------------------------------
 
 fn top_bar(
     tab: &mut DbTab,
@@ -87,11 +250,7 @@ fn top_bar(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "类型 {} · 占用长度 {} 字节",
-                            cur_type.label(),
-                            len
-                        )),
+                        .child(format!("类型 {} · 占用长度 {} 字节", cur_type.label(), len)),
                 ),
         )
         .child(
@@ -142,122 +301,4 @@ fn top_bar(
                         })),
                 ),
         )
-}
-
-// ---------------------------------------------------------------------------
-// list header + virtual list
-// ---------------------------------------------------------------------------
-
-fn header_row(cx: &mut Context<DbTab>) -> impl IntoElement {
-    h_flex()
-        .h(px(26.))
-        .px_1()
-        .gap_2()
-        .items_center()
-        .bg(cx.theme().secondary)
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(div().w(px(64.)).text_xs().text_color(cx.theme().muted_foreground).child("地址"))
-        .child(div().w(px(52.)).text_xs().text_color(cx.theme().muted_foreground).child("HEX"))
-        .child(div().w(px(136.)).text_xs().text_color(cx.theme().muted_foreground).child("bit 7..0"))
-        .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child("类型 / 值（定义组跨行显示）"))
-}
-
-fn value_list(tab: &mut DbTab, cx: &mut Context<DbTab>) -> impl IntoElement {
-    let item_sizes = tab.item_sizes.clone();
-    let handle = tab.list_handle.clone();
-    v_virtual_list(
-        cx.entity(),
-        "db-value-list",
-        item_sizes,
-        |tab, range, window, cx| {
-            range
-                .map(|ix| row(tab, ix as u16, window, cx))
-                .collect::<Vec<gpui::AnyElement>>()
-        },
-    )
-    .track_scroll(&handle)
-    .flex_1()
-    .min_h_0()
-}
-
-// ---------------------------------------------------------------------------
-// row
-// ---------------------------------------------------------------------------
-
-fn row(tab: &DbTab, a: u16, _window: &mut Window, cx: &mut Context<DbTab>) -> gpui::AnyElement {
-    let byte = tab.read_bytes(a, 1).first().copied().unwrap_or(0);
-    let group = tab.model.group_at(a);
-    let selected = tab.model.selected == a;
-
-    let (bg, value_text) = if let Some((start, _end)) = group {
-        let tint = cx.theme().primary.opacity(if selected { 0.22 } else { 0.07 });
-        if start == a {
-            let t = tab.model.types.get(&start).copied().unwrap_or_default();
-            let l = match t {
-                S7Type::Str(n) => n + 2,
-                _ => t.byte_len(),
-            };
-            let bs = tab.read_bytes(start, l);
-            let mut v = t.decode(&bs);
-            if v.chars().count() > 26 {
-                v = v.chars().take(26).collect::<String>();
-                v.push('…');
-            }
-            (tint, format!("{} {}", t.label(), v))
-        } else {
-            (tint, "· · ·".into())
-        }
-    } else if selected {
-        (cx.theme().primary.opacity(0.18), String::new())
-    } else {
-        (cx.theme().transparent, String::new())
-    };
-
-    h_flex()
-        .id(SharedString::from(format!("dbrow-{a}")))
-        .h(px(ROW_HEIGHT))
-        .px_1()
-        .gap_2()
-        .items_center()
-        .border_b_1()
-        .border_color(cx.theme().border.opacity(0.3))
-        .bg(bg)
-        .hover(|this| this.bg(cx.theme().secondary))
-        .on_click(cx.listener(move |tab, _, window, cx| tab.select_address(a, window, cx)))
-        .child(div().w(px(64.)).text_xs().text_color(cx.theme().muted_foreground).child(format!("{a}")))
-        .child(
-            div()
-                .w(px(52.))
-                .text_xs()
-                .font_family("Consolas")
-                .child(format!("{byte:02X}")),
-        )
-        .child(bits_cell(a, byte, cx))
-        .child(
-            div()
-                .flex_1()
-                .text_xs()
-                .text_color(if group.is_some() {
-                    cx.theme().primary
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .child(value_text),
-        )
-        .into_any_element()
-}
-
-fn bits_cell(a: u16, byte: u8, cx: &mut Context<DbTab>) -> impl IntoElement {
-    h_flex()
-        .w(px(136.))
-        .gap_1()
-        .children((0..8).rev().map(|bit| {
-            let checked = byte & (1 << bit) != 0;
-            Checkbox::new(SharedString::from(format!("b{bit}-{a}")))
-                .checked(checked)
-                .on_click(cx.listener(move |tab, _checked, window, cx| {
-                    tab.toggle_bit(a, bit, window, cx);
-                }))
-        }))
 }
