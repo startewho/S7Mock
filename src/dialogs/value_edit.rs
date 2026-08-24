@@ -1,22 +1,24 @@
-//! 「编辑值」弹框：打开时按目标地址的**数据类型自动读取** len 字节并
-//! 展示当前值（解码显示，非 16 进制）。支持：
-//! - 同时修改数据类型（下拉，String 长度可设）；
-//! - **BIT ⇄ HEX 分段切换**（segmented TabBar）：Byte/Bit 默认 BIT，其余默认 HEX；
-//! - BIT：值内每个字节一行 8 个 Checkbox；HEX：String → 文本直接输入、其余 → HEX 输入。
-//! 确定后 `collect()` 组包并连同类型回写共享 `DataStore`。
+//! 「编辑值」弹框（V8）：
+//! - 「当前值（按当前选定的数据类型）」**始终显示且可编辑**（数值类→直接输入数值、
+//!   String→文本、Bit→位勾选），显示解码值而非 16 进制；
+//! - 编辑模式只有 **BIT | HEX** 两个分段 Tab——作为字节级辅助编辑器；
+//! - 单一数据源 `bytes: Rc<RefCell<Vec<u8>>>`：当前值 / BIT / HEX 任意一处修改，
+//!   其它视图立即同步为最新（聚焦中的输入框不被打断）；
+//! - 可同时修改数据类型（含 String 长度）；
+//! - 确定后以当前类型 + 最新字节回写（`DbTab::apply_edit`）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div, px,
-    prelude::*,
+    Context, Entity, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window,
+    div, px, prelude::*,
 };
 use gpui_component::{
     ActiveTheme, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
     checkbox::Checkbox,
     dialog::DialogButtonProps,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectState},
     tab::{Tab, TabBar},
     h_flex, v_flex,
@@ -26,14 +28,19 @@ use crate::app::{hex_str, parse_hex, select_label, type_from_label};
 use crate::entity::db_tab::{DbTab, TYPE_ITEMS};
 use crate::model::S7Type;
 
-/// Presentation mode inside the value-edit dialog.
+/// 字节级编辑模式（「当前值」恒常显示，不受此模式影响）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueMode {
-    /// 数值模式：按当前类型直接输入值（Int/DInt 十进制、Real 浮点、
-    /// Byte/Word/DWord 十进制或 0x 十六进制、String 文本、Bit 位勾选）。
-    Value,
+pub enum EditView {
     Bit,
     Hex,
+}
+
+/// 当前聚焦的输入框（同步时跳过，避免打断输入）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveInput {
+    Value,
+    Hex,
+    Text,
 }
 
 fn cur_len(ty: S7Type) -> usize {
@@ -43,7 +50,7 @@ fn cur_len(ty: S7Type) -> usize {
     }
 }
 
-/// Parse a typed value text into the type's big-endian byte encoding.
+/// 按类型解析文本为字节（大端序）。
 fn parse_typed(ty: S7Type, text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
     let (is_hex, digits) = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -53,9 +60,9 @@ fn parse_typed(ty: S7Type, text: &str) -> Option<Vec<u8>> {
     if digits.is_empty() {
         return None;
     }
-    let parse_unsigned = |digits: &str, bits: u32| -> Option<u64> {
+    let parse_unsigned = |bits: u32| -> Option<u64> {
         let v = if is_hex {
-            u64::from_str_radix(digits, 16).ok()
+            u64::from_str_radix(&digits, 16).ok()
         } else {
             digits.parse::<u64>().ok()
         }?;
@@ -64,10 +71,10 @@ fn parse_typed(ty: S7Type, text: &str) -> Option<Vec<u8>> {
     };
 
     match ty {
-        S7Type::Bit => None, // bit editing handled by the bits row
-        S7Type::Byte => parse_unsigned(&digits, 8).map(|v| vec![v as u8]),
-        S7Type::Word => parse_unsigned(&digits, 16).map(|v| v.to_be_bytes()[2..4].to_vec()),
-        S7Type::DWord => parse_unsigned(&digits, 32).map(|v| v.to_be_bytes()[4..8].to_vec()),
+        S7Type::Bit => None,
+        S7Type::Byte => parse_unsigned(8).map(|v| vec![v as u8]),
+        S7Type::Word => parse_unsigned(16).map(|v| v.to_be_bytes()[2..4].to_vec()),
+        S7Type::DWord => parse_unsigned(32).map(|v| v.to_be_bytes()[4..8].to_vec()),
         S7Type::Int => {
             let v = if is_hex {
                 u64::from_str_radix(&digits, 16).ok()? as u16
@@ -84,23 +91,21 @@ fn parse_typed(ty: S7Type, text: &str) -> Option<Vec<u8>> {
             };
             Some((v as i32).to_be_bytes().to_vec())
         }
-        S7Type::Real => digits
-            .parse::<f32>()
-            .ok()
-            .map(|v| v.to_be_bytes().to_vec()),
-        S7Type::Str(_) => None, // string editing handled by the text input
+        S7Type::Real => digits.parse::<f32>().ok().map(|v| v.to_be_bytes().to_vec()),
+        S7Type::Str(_) => None,
     }
 }
 
-/// Default text for the typed value input, mirroring the decoded value.
+/// 数值输入框的预填文本（按当前类型解码）。
 fn typed_default(ty: S7Type, bytes: &[u8]) -> String {
     match ty {
         S7Type::Bit | S7Type::Str(_) => String::new(),
         S7Type::Byte | S7Type::Word | S7Type::DWord => {
-            // 数值输入接受十进制或 0x 十六进制——默认给十进制
             let mut dec = ty.decode(bytes);
             if let Some(v) = dec.strip_prefix("0x") {
-                dec = u64::from_str_radix(v, 16).map(|x| x.to_string()).unwrap_or(dec);
+                dec = u64::from_str_radix(v, 16)
+                    .map(|x| x.to_string())
+                    .unwrap_or(dec);
             }
             dec
         }
@@ -108,143 +113,181 @@ fn typed_default(ty: S7Type, bytes: &[u8]) -> String {
     }
 }
 
-/// Dialog body as its own entity so type / mode switches can re-render.
+/// 按 S7 String 格式编码文本（max_len / cur_len + 字符）。
+fn encode_string(text: &str, str_len: usize) -> Vec<u8> {
+    let max = str_len.min(254) as u8;
+    let chars: Vec<u8> = text.bytes().take(max as usize).collect();
+    let mut out = vec![0u8; max as usize + 2];
+    out[0] = max;
+    out[1] = chars.len() as u8;
+    out[2..2 + chars.len()].copy_from_slice(&chars);
+    out
+}
+
+/// 弹框内容体（独立 Entity）。
 pub struct ValueEditPanel {
-    pub mode: ValueMode,
+    pub view: EditView,
     pub ty: S7Type,
     pub addr: u16,
     pub db_number: u16,
     pub str_len: usize,
-    /// Stored value bytes (read when the dialog opened).
-    pub bytes: Vec<u8>,
-    pub bits: Rc<RefCell<Vec<[bool; 8]>>>,
+    /// 单一数据源：当前值字节（最新）。
+    pub bytes: Rc<RefCell<Vec<u8>>>,
+    /// 当前聚焦的输入框（同步时跳过）。
+    pub(crate) active: Option<ActiveInput>,
+    /// 同步进行中标志：避免 set_value 触发的 Change 再次进入同步（死循环）。
+    pub(crate) syncing: Rc<Cell<bool>>,
     pub ty_select: Entity<SelectState<SearchableVec<String>>>,
     pub value_input: Entity<InputState>,
     pub hex_input: Entity<InputState>,
     pub text_input: Entity<InputState>,
     pub str_len_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ValueEditPanel {
-    fn sync_len(&mut self) {
-        let len = cur_len(self.ty);
-        if self.bits.borrow().len() != len {
-            self.bits.borrow_mut().resize(len, [false; 8]);
+    fn is_str(&self) -> bool {
+        matches!(self.ty, S7Type::Str(_))
+    }
+
+    fn len(&self) -> usize {
+        cur_len(self.ty)
+    }
+
+    fn set_bytes(&self, bytes: Vec<u8>) -> bool {
+        let mut b = self.bytes.borrow_mut();
+        if *b == bytes {
+            return false;
+        }
+        *b = bytes;
+        true
+    }
+
+    /// 把最新字节同步到“非聚焦”的输入框（当前值 ⇄ HEX ⇄ BIT 双向刷新）。
+    ///
+    /// 仅当目标文本与当前文本不同时才 `set_value`（`set_value` 会触发
+    /// `InputEvent::Change`，若无条件回写会在 Change → sync → set_value
+    /// 之间死循环）。同步期间置 `syncing`，输入框的回调直接短路。
+    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.syncing.set(true);
+        let b = self.bytes.borrow();
+        if self.active != Some(ActiveInput::Value) {
+            let val = typed_default(self.ty, &b);
+            let cur = self.value_input.read(cx).value();
+            if cur.as_ref() != val.as_str() {
+                self.value_input
+                    .update(cx, |s, cx| s.set_value(val, window, cx));
+            }
+        }
+        if self.active != Some(ActiveInput::Hex) {
+            let hex = hex_str(&b);
+            let cur = self.hex_input.read(cx).value();
+            if cur.as_ref() != hex.as_str() {
+                self.hex_input
+                    .update(cx, |s, cx| s.set_value(hex, window, cx));
+            }
+        }
+        if self.active != Some(ActiveInput::Text) && self.is_str() {
+            let txt = self.ty.decode(&b);
+            let cur = self.text_input.read(cx).value();
+            if cur.as_ref() != txt.as_str() {
+                self.text_input
+                    .update(cx, |s, cx| s.set_value(txt, window, cx));
+            }
+        }
+        self.syncing.set(false);
+    }
+
+    /// 切换 BIT / HEX 视图并刷新为最新字节。
+    fn set_view(&mut self, view: EditView, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        self.sync_views(window, cx);
+        cx.notify();
+    }
+
+    // -- 输入事件 → 同步到 bytes（返回是否变化） --
+    fn apply_hex_text(&mut self, text: &str) -> bool {
+        let b = parse_hex(text);
+        if b.len() == self.len() {
+            self.set_bytes(b)
+        } else {
+            false
         }
     }
 
-    /// Assemble (type, bytes) from the current input state; `None` when the
-    /// input does not match the type's value range.
-    pub fn collect(&self, cx: &App) -> Option<(S7Type, Vec<u8>)> {
-        let ty = self.ty;
-        let len = cur_len(ty);
-        match self.mode {
-            ValueMode::Value => {
-                if let S7Type::Bit = ty {
-                    let bits = self.bits.borrow();
-                    let mut b = 0u8;
-                    for i in 0..8 {
-                        if bits[0][i] {
-                            b |= 1u8 << i;
-                        }
-                    }
-                    return Some((ty, vec![b]));
-                }
-                if let S7Type::Str(_) = ty {
-                    let text = self.text_input.read(cx).value().to_string();
-                    let max = self.str_len.min(254) as u8;
-                    let chars: Vec<u8> = text.bytes().take(max as usize).collect();
-                    let mut out = vec![0u8; max as usize + 2];
-                    out[0] = max;
-                    out[1] = chars.len() as u8;
-                    out[2..2 + chars.len()].copy_from_slice(&chars);
-                    return Some((ty, out));
-                }
-                let text = self.value_input.read(cx).value().to_string();
-                parse_typed(ty, &text).map(|bytes| (ty, bytes))
-            }
-            ValueMode::Bit => {
-                let bits = self.bits.borrow();
-                let mut out = Vec::with_capacity(bits.len());
-                for byte_bits in bits.iter() {
-                    let mut b = 0u8;
-                    for i in 0..8 {
-                        if byte_bits[i] {
-                            b |= 1u8 << i;
-                        }
-                    }
-                    out.push(b);
-                }
-                Some((ty, out))
-            }
-            ValueMode::Hex => {
-                if let S7Type::Str(_) = ty {
-                    let text = self.text_input.read(cx).value().to_string();
-                    let max = self.str_len.min(254) as u8;
-                    let chars: Vec<u8> = text.bytes().take(max as usize).collect();
-                    let mut out = vec![0u8; max as usize + 2];
-                    out[0] = max;
-                    out[1] = chars.len() as u8;
-                    out[2..2 + chars.len()].copy_from_slice(&chars);
-                    Some((ty, out))
-                } else {
-                    let text = self.hex_input.read(cx).value().to_string();
-                    let bytes = parse_hex(&text);
-                    (bytes.len() == len).then_some((ty, bytes))
-                }
+    fn apply_value_text(&mut self, text: &str) -> bool {
+        if let Some(b) = parse_typed(self.ty, text) {
+            if b.len() == self.len() {
+                return self.set_bytes(b);
             }
         }
+        false
+    }
+
+    fn apply_str_text(&mut self, text: &str) -> bool {
+        self.set_bytes(encode_string(text, self.str_len))
+    }
+
+    fn apply_str_len(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = n.clamp(1, 254);
+        self.str_len = n;
+        if let S7Type::Str(_) = self.ty {
+            self.ty = S7Type::Str(n);
+            let text = self.text_input.read(cx).value().to_string();
+            if self.set_bytes(encode_string(&text, n)) {
+                self.sync_views(window, cx);
+            }
+        }
+    }
+
+    /// 类型下拉变化（在 render 内轮询）——更新类型、统一长度、刷新视图。
+    fn poll_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let label: Option<String> = self
+            .ty_select
+            .read_with(cx, |s, _| s.selected_value().cloned());
+        let Some(label) = label else { return };
+        let Some(t) = type_from_label(&label, self.str_len) else {
+            return;
+        };
+        if t != self.ty {
+            self.ty = t;
+            let new_len = self.len();
+            if self.bytes.borrow().len() != new_len {
+                self.bytes.borrow_mut().resize(new_len, 0);
+            }
+            if let S7Type::Str(n) = t {
+                self.str_len = n;
+            }
+            self.sync_views(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// 确定：返回（当前类型, 最新字节）。
+    pub fn collect(&self) -> (S7Type, Vec<u8>) {
+        (self.ty, self.bytes.borrow().clone())
     }
 }
 
 impl Render for ValueEditPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.poll_type(window, cx);
+
         let muted = cx.theme().muted_foreground;
         let primary = cx.theme().primary;
-
-        // Poll type select — type changes reshape the editor live.
-        let label: Option<String> = self
-            .ty_select
-            .read_with(cx, |s, _| s.selected_value().cloned());
-        if let Some(label) = label {
-            if let Some(t) = type_from_label(&label, self.str_len) {
-                if t != self.ty {
-                    self.ty = t;
-                    self.sync_len();
-                    // keep the typed-value widgets aligned to the new type
-                    if matches!(t, S7Type::Str(_)) {
-                        let preview = t.decode(&self.bytes);
-                        self.text_input
-                            .update(cx, |s, cx| s.set_value(preview, window, cx));
-                    }
-                }
-            }
-        }
-
-        // Poll string-length input.
-        let sl: usize = self
-            .str_len_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<usize>()
-            .unwrap_or(self.str_len)
-            .clamp(1, 254);
-        if sl != self.str_len {
-            self.str_len = sl;
-            self.sync_len();
-        }
-
-        let is_str = matches!(self.ty, S7Type::Str(_));
-        let len = cur_len(self.ty);
-        let mode_value = self.mode == ValueMode::Value;
-        let bit_mode = self.mode == ValueMode::Bit;
-        let decoded = self.ty.decode(&self.bytes);
+        let is_str = self.is_str();
+        let len = self.len();
+        let decoded = {
+            let b = self.bytes.borrow();
+            self.ty.decode(&b)
+        };
+        let bit_view = self.view == EditView::Bit;
+        let hex_view = self.view == EditView::Hex;
 
         v_flex()
             .gap_3()
             .py_2()
-            // 数据类型（可在弹框内一起修改）
+            // 数据类型（可在弹框内一起修改；String 长度随行）
             .child(
                 h_flex()
                     .gap_2()
@@ -256,92 +299,95 @@ impl Render for ValueEditPanel {
                             .child(Select::new(&self.ty_select).placeholder("选择类型")),
                     )
                     .when(is_str, |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("String 长度"),
-                        )
-                        .child(div().w(px(76.)).child(Input::new(&self.str_len_input).small()))
+                        this.child(div().text_sm().text_color(muted).child("String 长度"))
+                            .child(div().w(px(76.)).child(Input::new(&self.str_len_input).small()))
                     }),
             )
-            // 编辑模式（数值/BIT/HEX 分段切换）
+            // 「当前值」：按当前类型、始终显示且可编辑
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(110.)).text_sm().text_color(muted).child("当前值"))
+                    .child(value_editor(self, &muted, &primary, len, is_str))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("解码: {}", truncate_str(&decoded, 32))),
+                    ),
+            )
+            // 字节级辅助编辑：BIT / HEX（「当前值」恒显示，此处两选一）
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
                     .child(div().w(px(110.)).text_sm().text_color(muted).child("编辑模式"))
                     .child(
-                        TabBar::new("mode-tabs")
+                        TabBar::new("view-tabs")
                             .segmented()
                             .children(vec![
-                                Tab::new().label("数值").selected(self.mode == ValueMode::Value),
-                                Tab::new().label("BIT").selected(self.mode == ValueMode::Bit),
-                                Tab::new().label("HEX").selected(self.mode == ValueMode::Hex),
+                                Tab::new().label("BIT").selected(bit_view),
+                                Tab::new().label("HEX").selected(hex_view),
                             ])
-                            .on_click(cx.listener(|panel, ix: &usize, _, cx| {
-                                panel.mode = match *ix {
-                                    0 => ValueMode::Value,
-                                    1 => ValueMode::Bit,
-                                    _ => ValueMode::Hex,
-                                };
-                                cx.notify();
+                            .on_click(cx.listener(|panel, ix: &usize, window, cx| {
+                                let v = if *ix == 0 { EditView::Bit } else { EditView::Hex };
+                                panel.set_view(v, window, cx);
                             })),
+                    ),
+            )
+            // 辅助编辑器内容
+            .when(bit_view, |this| {
+                this.child(v_flex().gap_2().children((0..len).map(|bi| {
+                    bits_row(
+                        &self.bytes,
+                        bi,
+                        len,
+                        muted,
+                        Some(Rc::new(cx.entity().downgrade())),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(if mode_value {
-                                "按类型直接输入值".to_string()
-                            } else if bit_mode {
-                                "位模式：每字节一行 8 个勾选".to_string()
-                            } else if is_str {
-                                format!("字符串模式：最大 {} 字符", self.str_len)
-                            } else {
-                                format!("HEX 模式：{} 字节，空格可省", len)
-                            }),
-                    ),
-            )
-            // 当前值（按当前类型的解码显示，而非 16 进制）
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(110.)).text_sm().text_color(muted).child("当前值"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(primary)
-                            .child(if is_str {
-                                truncate_str(&decoded, 40)
-                            } else {
-                                decoded
-                            }),
-                    ),
-            )
-            // 输入区
-            .child(input_area(
-                self,
-                mode_value,
-                bit_mode,
-                is_str,
-                len,
-                muted,
-            ))
+                })))
+            })
+            .when(hex_view, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(110.)).text_sm().text_color(muted).child("HEX"))
+                        .child(div().w(px(320.)).child(Input::new(&self.hex_input).small()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("{} 字节，空格可省", len)),
+                        ),
+                )
+            })
     }
 }
 
-fn input_area(
+/// 当前值编辑器：数值类→直接输入数值；String→文本；Bit→位勾选。
+fn value_editor(
     panel: &ValueEditPanel,
-    mode_value: bool,
-    bit_mode: bool,
-    is_str: bool,
+    muted: &gpui::Hsla,
+    primary: &gpui::Hsla,
     len: usize,
-    muted: gpui::Hsla,
+    is_str: bool,
 ) -> impl IntoElement {
-    if mode_value && !matches!(panel.ty, S7Type::Bit | S7Type::Str(_)) {
-        // 数值模式：按类型直接输入
+    let _ = primary;
+    if is_str {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(320.)).child(Input::new(&panel.text_input).small()))
+            .into_any_element()
+    } else if matches!(panel.ty, S7Type::Bit) {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(bits_row(&panel.bytes, 0, len, *muted, None))
+            .into_any_element()
+    } else {
         let hint = match panel.ty {
             S7Type::Byte => "0..255 或 0x..".to_string(),
             S7Type::Word => "0..65535 或 0x..".to_string(),
@@ -354,43 +400,8 @@ fn input_area(
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().w(px(110.)).text_sm().text_color(muted).child("数值"))
             .child(div().w(px(320.)).child(Input::new(&panel.value_input).small()))
-            .child(div().text_xs().text_color(muted).child(hint))
-            .into_any_element()
-    } else if mode_value && matches!(panel.ty, S7Type::Bit) {
-        bits_row(&panel.bits, 0, len, muted).into_any_element()
-    } else if mode_value && is_str {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(110.)).text_sm().text_color(muted).child("字符串"))
-            .child(div().w(px(320.)).child(Input::new(&panel.text_input).small()))
-            .into_any_element()
-    } else if bit_mode {
-        v_flex()
-            .gap_2()
-            .children((0..len).map(|bi| bits_row(&panel.bits, bi, len, muted)))
-            .into_any_element()
-    } else if is_str {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(110.)).text_sm().text_color(muted).child("字符串"))
-            .child(div().w(px(320.)).child(Input::new(&panel.text_input).small()))
-            .into_any_element()
-    } else {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(110.)).text_sm().text_color(muted).child("HEX"))
-            .child(div().w(px(320.)).child(Input::new(&panel.hex_input).small()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("{} 字节", len)),
-            )
+            .child(div().text_xs().text_color(*muted).child(hint))
             .into_any_element()
     }
 }
@@ -405,14 +416,17 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// A labeled row of 8 bit checkboxes bound to `bits[bi]`.
+/// 一个字节的 8 个位勾选，写入 `bytes[bi]`。
+/// `on_change`（面板弱句柄）存在时，切换后同步视图并通知。
 fn bits_row(
-    bits: &Rc<RefCell<Vec<[bool; 8]>>>,
+    bytes: &Rc<RefCell<Vec<u8>>>,
     bi: usize,
     total: usize,
     muted: gpui::Hsla,
+    on_change: Option<Rc<WeakEntity<ValueEditPanel>>>,
 ) -> impl IntoElement {
-    let bits = bits.clone();
+    let bytes = bytes.clone();
+    let byte = bytes.borrow().get(bi).copied().unwrap_or(0);
     h_flex()
         .gap_2()
         .items_center()
@@ -428,16 +442,31 @@ fn bits_row(
                 }),
         )
         .children((0..8).rev().map(|bit| {
-            let bits = bits.clone();
-            let checked = bits.borrow()[bi][bit];
+            let bytes = bytes.clone();
+            let on_change = on_change.clone();
+            let checked = byte & (1u8 << bit) != 0;
             v_flex()
                 .gap_1()
                 .items_center()
                 .child(
                     Checkbox::new(SharedString::from(format!("b{bi}-{bit}")))
                         .checked(checked)
-                        .on_click(move |&v, _, _| {
-                            bits.borrow_mut()[bi][bit] = v;
+                        .on_click(move |&v, window, cx| {
+                            {
+                                let mut b = bytes.borrow_mut();
+                                let cur = b[bi];
+                                b[bi] = if v {
+                                    cur | (1u8 << bit)
+                                } else {
+                                    cur & !(1u8 << bit)
+                                };
+                            }
+                            if let Some(p) = on_change.clone() {
+                                let _ = p.update(cx, |panel, cx| {
+                                    panel.sync_views(window, cx);
+                                    cx.notify();
+                                });
+                            }
                         }),
                 )
                 .child(
@@ -461,23 +490,13 @@ pub fn open_value_edit_dialog(
     addr: u16,
     ty: S7Type,
     bytes: Vec<u8>,
-    decoded: String,
+    _decoded: String,
     str_len: usize,
     db_number: u16,
 ) {
-    let len = bytes.len();
-
-    let mut bits = vec![[false; 8]; len];
-    for (bi, b) in bytes.iter().enumerate() {
-        for i in 0..8 {
-            bits[bi][i] = b & (1u8 << i) != 0;
-        }
-    }
-    let bits = Rc::new(RefCell::new(bits));
-
     let initial_hex = hex_str(&bytes);
-    let initial_text = decoded.clone();
     let initial_value = typed_default(ty, &bytes);
+    let initial_text = ty.decode(&bytes);
 
     let type_items: Vec<String> = TYPE_ITEMS.iter().map(|s| s.to_string()).collect();
     let ty_select = cx.new(|cx| {
@@ -497,23 +516,98 @@ pub fn open_value_edit_dialog(
     let str_len_input =
         cx.new(|cx| InputState::new(window, cx).default_value(str_len.to_string()));
 
-    // 默认「数值」模式：按类型直接输入（Bit → 位勾选；String → 文本）。
-    let mode = ValueMode::Value;
+    let bytes = Rc::new(RefCell::new(bytes));
+    let syncing = Rc::new(Cell::new(false));
 
     let panel = cx.new(|_cx| ValueEditPanel {
-        mode,
+        view: EditView::Bit,
         ty,
         addr,
         db_number,
         str_len,
         bytes,
-        bits,
-        ty_select,
-        value_input,
-        hex_input,
-        text_input,
-        str_len_input,
+        active: None,
+        syncing: syncing.clone(),
+        ty_select: ty_select.clone(),
+        value_input: value_input.clone(),
+        hex_input: hex_input.clone(),
+        text_input: text_input.clone(),
+        str_len_input: str_len_input.clone(),
+        _subscriptions: Vec::new(),
     });
+
+    // 输入事件 → 同步到 bytes（单一数据源）；Focus/Blur 记录聚焦输入。
+    // 同步期间（syncing）由 set_value 触发的 Change 直接短路，避免死循环。
+    let mut subs: Vec<Subscription> = Vec::new();
+    for (input, kind) in [
+        (&value_input, ActiveInput::Value),
+        (&hex_input, ActiveInput::Hex),
+        (&text_input, ActiveInput::Text),
+    ] {
+        let p_weak = panel.downgrade();
+        let syncing = syncing.clone();
+        subs.push(cx.subscribe_in(input, window, move |_tab, _, event, window, cx| {
+            if syncing.get() {
+                return;
+            }
+            if let Some(p) = p_weak.upgrade() {
+                let _ = p.update(cx, |panel, cx| {
+                    match event {
+                        InputEvent::Focus => {
+                            panel.active = Some(kind);
+                        }
+                        InputEvent::Blur => {
+                            panel.active = None;
+                        }
+                        InputEvent::Change => match kind {
+                            ActiveInput::Value => {
+                                let text = panel.value_input.read(cx).value().to_string();
+                                if panel.apply_value_text(&text) {
+                                    panel.sync_views(window, cx);
+                                    cx.notify();
+                                }
+                            }
+                            ActiveInput::Hex => {
+                                let text = panel.hex_input.read(cx).value().to_string();
+                                if panel.apply_hex_text(&text) {
+                                    panel.sync_views(window, cx);
+                                    cx.notify();
+                                }
+                            }
+                            ActiveInput::Text => {
+                                let text = panel.text_input.read(cx).value().to_string();
+                                if panel.apply_str_text(&text) {
+                                    panel.sync_views(window, cx);
+                                    cx.notify();
+                                }
+                            }
+                        },
+                        _ => {}
+                    }
+                });
+            }
+        }));
+    }
+
+    let p_weak = panel.downgrade();
+    subs.push(cx.subscribe_in(
+        &str_len_input,
+        window,
+        move |_tab, _, event, window, cx| {
+            if let InputEvent::Change = event {
+                if let Some(p) = p_weak.upgrade() {
+                    let _ = p.update(cx, |panel, cx| {
+                        let v = panel.str_len_input.read(cx).value().trim().to_string();
+                        if let Ok(n) = v.parse::<usize>() {
+                            panel.apply_str_len(n, window, cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        },
+    ));
+    let _ = panel.update(cx, |p, _| p._subscriptions = subs);
 
     let tab_weak = Rc::new(tab_weak);
 
@@ -525,17 +619,16 @@ pub fn open_value_edit_dialog(
                 "编辑 DB{db_number} @{addr} — {}",
                 ty.label()
             )))
-            .width(px(600.))
+            .width(px(620.))
             .child(panel.clone())
             .confirm()
             .button_props(DialogButtonProps::default().ok_text("写回").cancel_text("取消"))
             .on_ok(move |_, window, cx| {
-                if let Some((ty, value)) = panel.read(cx).collect(cx) {
-                    if let Some(tab) = tab_weak.upgrade() {
-                        let _ = tab.update(cx, |tab, cx| {
-                            tab.apply_edit(addr, ty, &value, window, cx);
-                        });
-                    }
+                let (ty, value) = panel.read(cx).collect();
+                if let Some(tab) = tab_weak.upgrade() {
+                    let _ = tab.update(cx, |tab, cx| {
+                        tab.apply_edit(addr, ty, &value, window, cx);
+                    });
                 }
                 true
             })

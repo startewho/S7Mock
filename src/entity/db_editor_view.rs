@@ -4,20 +4,21 @@
 
 use gpui::{
     App, Context, InteractiveElement, ParentElement, SharedString, Styled, WeakEntity, Window, div,
-    px, prelude::*,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable as _,
     button::{Button, ButtonVariants as _, DropdownButton},
     checkbox::Checkbox,
+    h_flex,
     input::Input,
     menu::PopupMenuItem,
     table::{Column, Table, TableState},
-    h_flex, v_flex,
+    v_flex,
 };
 
 use crate::entity::db_tab::DbTab;
-use crate::model::{S7Type, DB_SIZE};
+use crate::model::{DB_SIZE, S7Type};
 
 /// Table delegate reading live data from the owning DbTab entity.
 pub struct DbTableDelegate {
@@ -30,9 +31,13 @@ impl DbTableDelegate {
         let columns = vec![
             Column::new("addr", "地址").width(px(68.)).fixed_left(),
             Column::new("hex", "HEX").width(px(70.)).resizable(false),
-            Column::new("bit", "bit 7..0").width(px(150.)),
-            Column::new("type", "数据类型").width(px(150.)).movable(false),
-            Column::new("value", "当前类型值").width(px(220.)).movable(false),
+            Column::new("bits", "bit 7..0").width(px(200.)),
+            Column::new("type", "数据类型")
+                .width(px(150.))
+                .movable(false),
+            Column::new("value", "当前类型值")
+                .width(px(220.))
+                .movable(false),
         ];
         Self { tab, columns }
     }
@@ -108,6 +113,9 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
             0 => div()
                 .px_1()
                 .w_full()
+                .h_full()
+                .flex()
+                .items_center()
                 .text_color(if selected {
                     cx.theme().primary
                 } else {
@@ -118,6 +126,9 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
             1 => div()
                 .px_1()
                 .w_full()
+                .h_full()
+                .flex()
+                .items_center()
                 .font_family("Consolas")
                 .child(format!("{byte:02X}"))
                 .into_any_element(),
@@ -132,6 +143,9 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                             div()
                                 .px_1()
                                 .w_full()
+                                .h_full()
+                                .flex()
+                                .items_center()
                                 .child(
                                     Button::new(SharedString::from(format!("str-{a}")))
                                         .ghost()
@@ -150,7 +164,14 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                             type_dropdown(&self.tab, start, t).into_any_element()
                         }
                     } else {
-                        div().px_1().w_full().child("· · ·").into_any_element()
+                        div()
+                            .px_1()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child("· · ·")
+                            .into_any_element()
                     }
                 } else {
                     // 未定义：默认 Byte，仍可下拉选择任意固定长度类型。
@@ -182,6 +203,9 @@ impl gpui_component::table::TableDelegate for DbTableDelegate {
                 div()
                     .px_1()
                     .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .text_color(if text.is_empty() {
                         cx.theme().transparent
                     } else {
@@ -208,6 +232,7 @@ fn bit_cell(tab_weak: &WeakEntity<DbTab>, a: u16, byte: u8) -> impl IntoElement 
         .px_1()
         .gap_0p5()
         .w_full()
+        .h_full()
         .children((0..8).rev().map(|bit| {
             let checked = byte & (1 << bit) != 0;
             let tab_weak = tab_weak.clone();
@@ -237,17 +262,15 @@ fn type_dropdown(tab_weak: &WeakEntity<DbTab>, addr: u16, current: S7Type) -> im
                 let weak = weak.clone();
                 let ty = crate::app::type_from_label(label, 0).unwrap();
                 let checked = current == ty;
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(checked)
-                        .on_click(move |_, window, cx| {
-                            if let Some(tab) = weak.upgrade() {
-                                let _ = tab.update(cx, |tab, cx| {
-                                    tab.set_type_inline(addr, ty, window, cx);
-                                });
-                            }
-                        }),
-                );
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                    move |_, window, cx| {
+                        if let Some(tab) = weak.upgrade() {
+                            let _ = tab.update(cx, |tab, cx| {
+                                tab.set_type_inline(addr, ty, window, cx);
+                            });
+                        }
+                    },
+                ));
             }
             menu
         })
@@ -266,7 +289,12 @@ pub fn render(tab: &mut DbTab, _window: &mut Window, cx: &mut Context<DbTab>) ->
         .flex_1()
         .min_h_0()
         .child(top_bar(tab, cx, addr, cur_type, len))
-        .child(div().flex_1().min_h_0().child(Table::new(&tab.table_state).small()))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(Table::new(&tab.table_state).large()),
+        )
 }
 
 fn top_bar(
@@ -288,27 +316,42 @@ fn top_bar(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("地址"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("地址"),
+                )
                 .child(div().w(px(100.)).child(Input::new(&tab.addr_input).small()))
                 .child(
-                    Button::new("nudge-m10").ghost().xsmall().label("-10").on_click(
-                        cx.listener(|tab, _, window, cx| tab.nudge_addr(-10, window, cx)),
-                    ),
+                    Button::new("nudge-m10")
+                        .ghost()
+                        .xsmall()
+                        .label("-10")
+                        .on_click(
+                            cx.listener(|tab, _, window, cx| tab.nudge_addr(-10, window, cx)),
+                        ),
                 )
                 .child(
-                    Button::new("nudge-m1").ghost().xsmall().label("-1").on_click(
-                        cx.listener(|tab, _, window, cx| tab.nudge_addr(-1, window, cx)),
-                    ),
+                    Button::new("nudge-m1")
+                        .ghost()
+                        .xsmall()
+                        .label("-1")
+                        .on_click(cx.listener(|tab, _, window, cx| tab.nudge_addr(-1, window, cx))),
                 )
                 .child(
-                    Button::new("nudge-p1").ghost().xsmall().label("+1").on_click(
-                        cx.listener(|tab, _, window, cx| tab.nudge_addr(1, window, cx)),
-                    ),
+                    Button::new("nudge-p1")
+                        .ghost()
+                        .xsmall()
+                        .label("+1")
+                        .on_click(cx.listener(|tab, _, window, cx| tab.nudge_addr(1, window, cx))),
                 )
                 .child(
-                    Button::new("nudge-p10").ghost().xsmall().label("+10").on_click(
-                        cx.listener(|tab, _, window, cx| tab.nudge_addr(10, window, cx)),
-                    ),
+                    Button::new("nudge-p10")
+                        .ghost()
+                        .xsmall()
+                        .label("+10")
+                        .on_click(cx.listener(|tab, _, window, cx| tab.nudge_addr(10, window, cx))),
                 )
                 .child(div().flex_1())
                 .child(
@@ -347,7 +390,11 @@ fn top_bar(
                             .text_color(cx.theme().muted_foreground)
                             .child("String 长度"),
                     )
-                    .child(div().w(px(76.)).child(Input::new(&tab.str_len_input).small()))
+                    .child(
+                        div()
+                            .w(px(76.))
+                            .child(Input::new(&tab.str_len_input).small()),
+                    )
                 })
                 .child(div().flex_1())
                 .child(

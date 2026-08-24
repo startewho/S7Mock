@@ -289,3 +289,57 @@ src/
 ### 11.4 验证
 - `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
 - GUI 冒烟：运行 7 秒无崩溃/无报错。
+
+---
+
+## 12. V7 执行记录（编辑弹框重构：单一数据源 + 当前值恒可编辑）
+
+> 需求：① 可选择/修改数据类型；② 当前类型下的**当前值永远可编辑**；
+> ③ Bit/HEX/类型值任意一处修改，切换模式后均为最新；
+> ④ 功能正确，特别注意 String。
+
+### 12.1 架构：单一数据源 `bytes`
+- `ValueEditPanel` 持有 `bytes: Rc<RefCell<Vec<u8>>>`，三种编辑方式都读写同一份字节：
+  - 数值输入 Change → `parse_typed`（十进制/0x、带符号、f32）→ bytes；
+  - HEX 输入 Change → `parse_hex`（字节数匹配）→ bytes；
+  - String 文本 Change → `encode_string`（max_len/cur_len + 字符）→ bytes；
+  - Bit 勾选 → 直接改写 `bytes[bi]` 特定位；
+- 模式切换（数值|BIT|HEX 分段 TabBar）与类型切换时 `refresh_inputs` 把最新 bytes 推入各输入框 → **任何模式都显示最新值**；
+- “解码:” 预览每次由 `bytes` 现算。
+
+### 12.2 当前值恒可编辑
+- 「当前值」行始终渲染：数值类→数值输入；String→文本输入；Bit→一行 8 位勾选；与模式无关。
+
+### 12.3 String 正确性
+- 文本实时按 S7 格式编码（含 2 字节头）；长度输入修改 → 立即更新 `str_len`、`ty=Str(n)` 并按新长度重编码；
+- 打开时长度取自定义 `Str(n)`；写回 `apply_edit` 同时落类型与数值并同步 `model.string_len`。
+
+### 12.4 验证
+- `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
+- GUI 冒烟：运行 7 秒无崩溃/无报错。
+
+---
+
+## 13. V8 执行记录（DB 行居中/行高 + 编辑模式 仅 BIT/HEX + 双向同步）
+
+> 需求：① DB 列表每行内容竖直居中、行高加大；② 当前类型选中的值**始终显示**、模式切换
+> 只保留 BIT/HEX；修改当前值 ⇄ HEX/BIT 双向同步刷新。
+
+### 13.1 DB 表格行样式（`entity/db_editor_view.rs`）
+- 行高：`Table::large()`（Size::Large → 40px，原 Small 30px）；
+- 各单元格（地址 / HEX / 类型 / 值 / bit）加 `h_full().flex().items_center()` 竖直居中。
+
+### 13.2 编辑弹框（`dialogs/value_edit.rs`）
+- 模式只保留 **BIT | HEX** 两个分段 Tab（去掉「数值」Tab）；
+- **「当前值」按当前类型始终显示且可编辑**：数值类→数值输入、String→文本、Bit→位勾选，与模式无关；
+- 双向同步：单一数据源 `bytes` + `sync_views(window, cx)`：
+  - 当前值输入 Change → 解析入 bytes → 非聚焦的 HEX 输入框刷新；
+  - HEX 输入 Change → 解析入 bytes → 非聚焦的当前值输入框刷新；
+  - Bit 勾选 → 改写 bytes → 同步两个输入框；
+  - 通过 `Focus/Blur` 订阅维护 `active`（当前聚焦输入框），**聚焦中的输入框不被 set_value 打断**
+    （如输入"12"中间态不解析时不回写，避免光标跳动）；
+  - 类型切换 / String 长度修改 / 模式切换同样触发 `sync_views`。
+
+### 13.3 验证
+- `cargo build`：0 警告；`cargo test`：4/4；`cargo test -p snap7-server`：18/18；
+- GUI 冒烟：运行 7 秒无崩溃/无报错。
