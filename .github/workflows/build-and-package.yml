@@ -74,17 +74,17 @@ jobs:
       - name: Package binary
         run: |
           mkdir -p dist
-          cp "${{ matrix.bin_path }}/shoutingrobin${{ matrix.extension || '' }}" "dist/shoutingrobin${{ matrix.asset_name }}"
+          cp "${{ matrix.bin_path }}/s7mock${{ matrix.extension || '' }}" "dist/s7mock${{ matrix.asset_name }}"
 
       - name: Package .app bundle
         if: runner.os == 'macOS'
         run: |
-          APP_NAME="Shouting Robin"
-          APP_IDENTIFIER="se.zanmato.shoutingrobin"
+          APP_NAME="s7mock"
+          APP_IDENTIFIER="se.just.s7mock"
           APP_VERSION="${GITHUB_REF#refs/tags/v}"
           YEAR="$(date +%Y)"
           APP_PATH="${APP_NAME}.app"
-          BINARY="dist/shoutingrobin${{ matrix.asset_name }}"
+          BINARY="dist/s7mock${{ matrix.asset_name }}"
 
           # Create .app bundle structure
           mkdir -p "${APP_PATH}/Contents/MacOS"
@@ -95,18 +95,18 @@ jobs:
           chmod +x "${APP_PATH}/Contents/MacOS/${APP_NAME}"
 
           # Copy icon
-          cp crates/shoutingrobin/resources/AppIcon.icns "${APP_PATH}/Contents/Resources/" || true
+          cp crates/s7mock/resources/AppIcon.icns "${APP_PATH}/Contents/Resources/" || true
 
           # Create and substitute Info.plist variables
           sed -e "s|{{APP_NAME}}|${APP_NAME}|g" \
               -e "s|{{APP_IDENTIFIER}}|${APP_IDENTIFIER}|g" \
               -e "s|{{APP_VERSION}}|${APP_VERSION}|g" \
               -e "s|{{YEAR}}|${YEAR}|g" \
-              crates/shoutingrobin/resources/Info.plist > "${APP_PATH}/Contents/Info.plist"
+              crates/s7mock/resources/Info.plist > "${APP_PATH}/Contents/Info.plist"
 
           # Create .tar.gz archive
-          tar -czf "dist/shoutingrobin${{ matrix.asset_name }}.tar.gz" "${APP_NAME}.app"
-          rm "dist/shoutingrobin${{ matrix.asset_name }}"
+          tar -czf "dist/s7mock${{ matrix.asset_name }}.tar.gz" "${APP_NAME}.app"
+          rm "dist/s7mock${{ matrix.asset_name }}"
       - name: Package .deb
         if: runner.os == 'Linux'
         env:
@@ -118,16 +118,16 @@ jobs:
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shoutingrobin-${{ matrix.target }}
+          name: s7mock-${{ matrix.target }}
           path: |
-            dist/shoutingrobin*
+            dist/s7mock*
 
       - name: Upload .deb artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: shoutingrobin-deb
-          path: build/shoutingrobin_*.deb
+          name: s7mock-deb
+          path: build/s7mock_*.deb
 
   release:
     name: Upload Release Assets
@@ -164,9 +164,9 @@ jobs:
       - name: Write checksums
         run: |
           mkdir -p release
-          cp artifacts/shoutingrobin-*/shoutingrobin* release/
+          cp artifacts/s7mock-*/s7mock* release/
           cd release
-          sha256sum shoutingrobin* > SHA256SUMS
+          sha256sum s7mock* > SHA256SUMS
           cat SHA256SUMS
 
       - name: Sign checksums
